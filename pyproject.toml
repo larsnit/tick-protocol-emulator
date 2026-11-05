@@ -19,5 +19,7 @@ dependencies = [
 where = ["sw"]
 
 [tool.pytest.ini_options]
-pythonpath = ["sw", "verification/model"]
+# Do not put verification/model here: cocotb also reads this list and would
+# shadow rtl/test_*.py with the pytest namesakes. Checkers live in verification/checkers.
+pythonpath = ["sw", "verification"]
 testpaths = ["verification/model"]

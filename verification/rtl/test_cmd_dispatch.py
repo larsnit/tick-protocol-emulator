@@ -1,24 +1,32 @@
-"""Milestone: PULL command → MTS PC jump table; match ISS pins + host RX."""
+"""cmd_dispatch.asm via HostLink PUSH/PULL with ISS pin lockstep."""
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import RisingEdge
+from cocotb.triggers import RisingEdge, FallingEdge, Timer
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "sw"))
 
-from tick import EventKind, Machine, PinMode, TickSource, assemble
+from tick import EventKind, Machine, MissPolicy, PinMode, TickSource, assemble
+from tick.cfg import dict_to_bytes
 from tick.host_link import HostLink
-from lockstep_harness import start_run, rtl_pads
+from tick.isa import *
+from lib.lockstep_harness import start_run, rtl_pads, UO_RUN_LEAD_CYCLES, lockstep_pins, rtl_run_pad_trace
+from lib.rtl_only import RTL_ONLY
+from lib.lockstep import lockstep_ext
+from lib.pads import pin_pair, pin0_trace, iss_pad_trace
+from lib.host_fifo import pop_host_word, pop_host_data
 
-# From cmd_dispatch.asm layout
+
 PC_H_ADD = 4
+
+
 PC_H_XFER = 9
+
+
 PC_H_PING = 12
 
 
@@ -50,6 +58,7 @@ async def _pop_host(host: HostLink) -> int | None:
 
 @cocotb.test()
 async def cmd_dispatch_ping_and_add(dut):
+    """Check: cmd dispatch ping and add."""
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
     host = HostLink(dut)
     await host.reset()
@@ -102,6 +111,7 @@ async def cmd_dispatch_ping_and_add(dut):
 
 @cocotb.test()
 async def cmd_dispatch_xfer(dut):
+    """Check: cmd dispatch xfer."""
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
     host = HostLink(dut)
     await host.reset()

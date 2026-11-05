@@ -44,7 +44,10 @@ module tick_core (
   wire [5:0]  pc;
   // fetch_pc / imem placed after trap sources (Icarus: no use-before-declare).
 
-  wire       tx_full, tx_empty, rx_full, rx_empty;
+  wire       tx_full, tx_empty, rx_full, rx_empty, host_data;
+  /* verilator lint_off UNUSEDSIGNAL */
+  wire       rx_has_data;  // RX mirror of has_data; unused (host_space uses !full)
+  /* verilator lint_on UNUSEDSIGNAL */
   wire [9:0] tx_rdata, rx_rdata_c;
   wire [3:0] tx_count, rx_count;
   wire       tx_rd, rx_wr;
@@ -62,6 +65,7 @@ module tick_core (
       .rd(tx_rd),
       .rdata(tx_rdata),
       .empty(tx_empty),
+      .has_data(host_data),
       .count(tx_count)
   );
 
@@ -74,6 +78,7 @@ module tick_core (
       .rd(host_rd),
       .rdata(rx_rdata_c),
       .empty(rx_empty),
+      .has_data(rx_has_data),
       .count(rx_count)
   );
 
@@ -278,7 +283,8 @@ module tick_core (
   wire        pin_we, pin_oe_mode;
   wire [3:0]  pin_mask, pin_val4;
   wire        in_t_done, in_t_bit;
-  wire        host_data = !tx_empty;
+  // host_data / tx_empty: registered in host_fifo from count_d (same-cycle
+  // occupancy as combo decode of count_q; consumers see flop CQ only).
   wire        host_space = !rx_full;
   wire [3:0]  ev_live, ev_wait, ev_pending, ev_lp_prev;
   wire        event_trap_req;

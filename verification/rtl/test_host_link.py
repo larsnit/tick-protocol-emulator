@@ -1,9 +1,8 @@
-"""Directed + random SPI host-link tests vs HostLinkModel (docs/isa.md)."""
+"""SPI host-link directed and random-vs-model checks."""
 
 from __future__ import annotations
 
 import random
-import sys
 from pathlib import Path
 
 import cocotb
@@ -11,7 +10,6 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, RisingEdge, Timer
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "sw"))
 
 from tick.host_link import HostLink
 from tick.host_link_model import HostLinkModel
@@ -55,6 +53,7 @@ async def _start(dut, *, sclk_div=8, phase_ns=1.0):
 
 @cocotb.test()
 async def host_link_nop_status_alive(dut):
+    """NOP returns STATUS.ALIVE."""
     host = await _start(dut)
     st = decode_status(await host.status())
     assert st.alive
@@ -63,6 +62,7 @@ async def host_link_nop_status_alive(dut):
 
 @cocotb.test()
 async def host_link_cfg_write_read_roundtrip(dut):
+    """CFG write then read matches the written value."""
     host = await _start(dut)
     await host.cfg_write(0x19, 0x80)  # PER_L
     assert await host.cfg_read(0x19) == 0x80
@@ -71,6 +71,7 @@ async def host_link_cfg_write_read_roundtrip(dut):
 
 @cocotb.test()
 async def host_link_ctrl_run_and_id(dut):
+    """CTRL.RUN asserts the RUN pin; ID reads the expected constant."""
     host = await _start(dut)
     await host.cfg_write(ADDR_CTRL, CTRL_RUN)
     st = decode_status(await host.status())
@@ -83,6 +84,7 @@ async def host_link_ctrl_run_and_id(dut):
 
 @cocotb.test()
 async def host_link_imem_write_read(dut):
+    """IMEM write/read roundtrip matches."""
     host = await _start(dut)
     words = [0x1234, 0xABCD, 0x0001]
     await host.load_program(words)
@@ -92,6 +94,7 @@ async def host_link_imem_write_read(dut):
 
 @cocotb.test()
 async def host_link_imem_write_while_enabled_rejected(dut):
+    """IMEM write while ENABLE is set is rejected."""
     host = await _start(dut)
     await host.cfg_write(ADDR_ENABLE, 0x01)
     # Direct IMEM_WRITE (bypass load_program's auto-disable)
@@ -105,6 +108,7 @@ async def host_link_imem_write_while_enabled_rejected(dut):
 
 @cocotb.test()
 async def host_link_push_pull_and_overflow(dut):
+    """PUSH/PULL and TX overflow behaviour match the host model."""
     host = await _start(dut)
     for i in range(8):
         await host.push(i, last=(i == 7))
@@ -115,12 +119,14 @@ async def host_link_push_pull_and_overflow(dut):
 
 @cocotb.test()
 async def host_link_pull_empty_valid0(dut):
+    """PULL when empty returns valid=0."""
     host = await _start(dut)
     assert await host.pull() is None
 
 
 @cocotb.test()
 async def host_link_badcmd(dut):
+    """A bad command sets LINKERR.BADCMD."""
     host = await _start(dut)
     await host._xfer([0xEE, 0x00, 0x00])
     assert (await host.cfg_read(ADDR_LINKERR)) & LINKERR_BADCMD

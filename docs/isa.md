@@ -226,13 +226,16 @@ and stream data **while contexts run**. All 8 `uio` pins are protocol-only.
   MISO on the rising edge; the chip changes MISO after the falling edge.
 - **One clock domain.** SCLK, MOSI and CS_n are oversampled by the core clock
   through 2-flop synchronisers and edge detectors (no CDC).
-- **Maximum SCLK = f_clk / 8** (6.25 MHz at 50 MHz). Recommended: f_clk / 10
-  (5 MHz). The chip sees a falling edge ~3 cycles late and needs ~1 more to
-  drive MISO, within half an SCLK period.
+- **Maximum SCLK = f_clk / 8** (6.25 MHz @ 50 MHz; 4.5 MHz @ 36 MHz).
+  Recommended: f_clk / 10 (5 MHz @ 50 MHz; 3.6 MHz @ 36 MHz). The chip sees a
+  falling edge ~3 cycles late and needs ~1 more to drive MISO, within half an
+  SCLK period. Core `f_clk`: 50 MHz nominal, ≈ 36 MHz guaranteed at the slow
+  STA corner (see README Timing).
 - **CS timing (core clock cycles):** CS_n fall → first SCLK rise ≥ 4; last
   SCLK fall → CS_n rise ≥ 4; CS_n high between transactions ≥ 4.
-- **Throughput at 5 MHz SCLK:** ≈ 600 kB/s pushes, ≈ 300 k entries/s pulls
-  (2 bytes per entry).
+- **Throughput at f_clk/10 SCLK:** ≈ 600 kB/s pushes / ≈ 300 k entries/s pulls
+  at 50 MHz (5 MHz SCLK); ≈ 430 kB/s / ≈ 220 k entries/s at 36 MHz (3.6 MHz
+  SCLK). (2 bytes per entry.)
 
 #### Transaction format
 
@@ -555,7 +558,8 @@ toggled a clock.
 `CLK_LP`, `DOUT_LP`, and `DIN_LP` are config-map only (not in the ECFG nibble).
 
 **Behaviour:** with `CLK_EN` set, **each XFER bit takes two ticks**, a leading
-and a trailing one. `PER` is therefore half a bit period (bit rate = f_clk / (2 · PER)).
+and a trailing one. `PER` is therefore half a bit period (bit rate =
+f_clk / (2 · PER); e.g. `PER=2` → f_clk/4 → 12.5 MHz @ 50 MHz, 9 MHz @ 36 MHz).
 
 | | Leading tick | Trailing tick |
 |---|---|---|
@@ -591,7 +595,8 @@ and a trailing one. `PER` is therefore half a bit period (bit rate = f_clk / (2 
 ### 5.1 UART TX (8N1) — 9 instructions
 
 Setup: LP0 = TX (push-pull, idle 1). Engine: DOUT = LP0, LSB first, clock off.
-Tick = timer, `PER` = f_clk / baud (e.g. 434.0 for 115200 at 50 MHz).
+Tick = timer, `PER` = f_clk / baud (e.g. 434.0 for 115200 at 50 MHz;
+≈ 313 for 115200 at 36 MHz).
 EV0 = host data available.
 
 ```
@@ -655,9 +660,10 @@ desel: SET.E   miso=off        ; trap on CS rise: queue cancelled
 ```
 
 - Software works per byte, not per bit: a 5-instruction loop against 80 cycles
-  per byte at 5 MHz SCLK.
-- Maximum SCLK is limited by the edge path: synchronise + detect + output, about
-  4–6 cycles, so roughly 5–8 MHz at 50 MHz. To be measured in RTL.
+  per byte at f_clk/10 SCLK (5 MHz @ 50 MHz; 3.6 MHz @ 36 MHz).
+- Maximum SCLK with MISO is **f_clk/8** (host-link / target guarantee; see
+  Electrical and timing and README Timing). RTL sim may pass tighter periods;
+  that is not a silicon timing guarantee.
 
 ### 5.4 I2C target — sketch (the shipped program in `sw/programs/i2c_target.asm` is ISS-tested)
 
@@ -694,7 +700,7 @@ nack:  ...
 
 ### 5.5 WS2812 (generality check)
 
-Three ticks per bit at `PER` ≈ 0.4 µs (20 cycles at 50 MHz): 0 = `H L L`,
+Three ticks per bit at `PER` ≈ 0.4 µs (20 cycles at 50 MHz; ≈ 14 at 36 MHz): 0 = `H L L`,
 1 = `H H L`. Time comes from ticks, not from padding instructions. With instruction padding, `MOV` padding made 0 and 1 look identical, which is exactly the PIO
 pattern ticks make ineffective.
 

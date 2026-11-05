@@ -27,8 +27,12 @@ test/__pycache__/
 
 # Formal SymbiYosys workdirs
 **/tick_prove/
+**/host_link_bmc/
+**/host_link_prove/
 verification/formal/tick/
 verification/formal/tick_prove/
+verification/formal/host_link_bmc/
+verification/formal/host_link_prove/
 verification/formal/*.log
 *.sqlite
 
@@ -37,3 +41,13 @@ verification/formal/*.log
 
 # Yosys / local synth build output (Makefile recreates synth/)
 synth/
+
+# Local reports / inventories / notes (not part of the published docs)
+# Allowed Markdown in-repo: README.md, docs/info.md, docs/isa.md only.
+tick-notes/
+
+# Tiny Tapeout tooling checkout (use upstream / CI actions; do not vendor)
+tt/
+
+# Cursor IDE local rules / state
+.cursor/
