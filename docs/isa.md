@@ -2,6 +2,8 @@
 
 > **Superseded by v1.0** — see [ISA v1.0 (Tick v2)](#isa-v10-tick-v2) below for opcodes, encodings, SPRs and jump conditions. The remaining sections are kept as the v0.2 narrative reference.
 
+> **Superseded by v1.0** — see [ISA v1.0 (Tick v2)](#isa-v10-tick-v2) below for opcodes, encodings, SPRs and jump conditions. The remaining sections are kept as the v0.2 narrative reference.
+
 *v0.1 written 29 September 2026; updated to v0.2 on 30 September 2026 after the
 repo review.*
 
@@ -458,6 +460,64 @@ fixed property of the SPI host link (the former parallel-bus RUN pin had a
 non-executing run-rise cycle instead).
 
 ### 2.1 Configuration registers
+
+#### v2 map (CFG-07)
+
+Generated from `sw/tick/cfg2.py` by `scripts/gen_isa_tables.py`.
+
+<!-- BEGIN CFG_V2_MAP -->
+#### Shared (`0x00`–`0x0F`)
+
+| Addr | Name | Access | Bits |
+|---|---|---|---|
+| `0x00` | ENABLE | R/W | `[1:0]` thread enables |
+| `0x01` | CTRL | R/W | `[0]` RUN, `[1]` SOFT_RESET, `[2]` IRQ_EN_RX, `[3]` IRQ_EN_ERR; `[5:4]` IRQ_EN_RX per thread |
+| `0x02` | TX_FREE0 | R | free entries host → T0 (0–8) |
+| `0x03` | RX_COUNT0 | R | entries T0 → host (0–8) |
+| `0x04` | LINKERR | R/W1C | as v1 |
+| `0x05` | ID | R | CFG-08 (`ID_V2`) |
+| `0x06` | TX_FREE1 | R | free entries host → T1 |
+| `0x07` | RX_COUNT1 | R | entries T1 → host |
+| `0x08`–`0x0F` | — | — | reserved |
+
+#### Thread block (thread *t* at `0x10 + 0x20·t` + offset)
+
+| Off | Name | Bits |
+|---|---|---|
+| `0x00` | PINMAP_LO | `[2:0]` LP0 phys, `[6:4]` LP1 phys |
+| `0x01` | PINMAP_HI | `[2:0]` LP2, `[6:4]` LP3 |
+| `0x02` | PINMODE | per LP `[1:0]`: 00 in, 01 push-pull, 10 open-drain |
+| `0x03` | PINIDLE | `[3:0]` |
+| `0x04` | ENGINE | `[1:0]` DOUT_LP, `[3:2]` DIN_LP, `[5:4]` CLK_LP, `[6]` MSB_FIRST, `[7]` CLK_EN |
+| `0x05` | CLKCFG | `[0]` CPOL, `[1]` CPHA, `[2]` CLK_FOLLOW |
+| `0x06` | TICK | `[0]` source, `[1]` rise, `[3:2]` tick_pin LP |
+| `0x07` | MISS | `[1:0]` policy |
+| `0x08` | DEFAULT | `[7:0]` |
+| `0x09` | PER_L | 20.4 fixed point |
+| `0x0A` | PER_M | 20.4 fixed point |
+| `0x0B` | PER_H | 20.4 fixed point |
+| `0x0C` | PHASE_L |  |
+| `0x0D` | PHASE_H |  |
+| `0x0E` | START_PC | `[6:0]` |
+| `0x0F` | MISS_VEC | `[6:0]` |
+| `0x10` | EV0_CFG | `[3:0]` kind, `[5:4]` pin, `[7:6]` qual |
+| `0x11` | EV0_TRAP | `[0]` trap en, `[7:1]` vector |
+| `0x12` | EV1_CFG | same as EV0_CFG |
+| `0x13` | EV1_TRAP | same as EV0_TRAP |
+| `0x14` | EV2_CFG | same as EV0_CFG |
+| `0x15` | EV2_TRAP | same as EV0_TRAP |
+| `0x16` | EV3_CFG | same as EV0_CFG |
+| `0x17` | EV3_TRAP | same as EV0_TRAP |
+| `0x18` | GLITCH | `[3:0]` per-LP filter enable |
+| `0x19` | EV_LATCH | `[3:0]` per event LATCHED |
+| `0x1A` | SMP_DLY | `[3:0]` |
+| `0x1B` | DRV_DLY | `[5:0]` |
+| `0x1C` | OE_GATE | `[3:0]` LP mask, `[5:4]` event index |
+| `0x1D` | ARB_TRAP | `[0]` trap en, `[7:1]` vector |
+| `0x1E`–`0x1F` | — | reserved |
+
+`ID` = `0x39` (CFG-08): `[7:4]` revision 3, `[3:2]` IMEM size code 2 (=128), `[1:0]` threads−1.
+<!-- END CFG_V2_MAP -->
 
 Byte address space with a **read port and a write port**:
 `(cfg_we, cfg_re, cfg_addr[7:0], cfg_wdata[7:0], cfg_rdata[7:0])`.

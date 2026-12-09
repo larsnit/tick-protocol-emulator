@@ -151,7 +151,8 @@ L_IN_FILTERED = 3
 L_OWN = L_OUT + L_IN
 READBACK_LATENCY = L_OWN  # own-drive → IN; equals L_IN_FILTERED numerically
 HOST_FIFO_DEPTH = 8
-ID_VALUE = 0x24  # version nibble | imem size code | context count
+ID_VALUE = 0x24  # v1: version nibble | imem size code | context count
+ID_V2 = 0x39  # CFG-08: rev 3 | IMEM code 2 (=128) | threads−1
 DEFAULT_BYTE = 0xFF
 
 ALU_NAMES = {fn.name.lower(): fn for fn in AluFn}

@@ -135,11 +135,14 @@ def assemble(text: str) -> list[int]:
     return assemble_image(text).words
 
 
-def assemble_image(text: str) -> Image:
-    """Assemble into an image with symbol table (t0_start / t1_start → START_PC)."""
+def assemble_image(text: str, *, base: int = 0) -> Image:
+    """Assemble into an image with a local symbol table.
+
+    `base` is the absolute IMEM address of the first instruction (ISS-06).
+    """
     lines: list[tuple[int, str]] = []
     labels: dict[str, int] = {}
-    pc = 0
+    pc = base
     for lineno, raw in enumerate(text.splitlines(), 1):
         line = raw.split(";", 1)[0].strip()
         if not line:
@@ -150,13 +153,14 @@ def assemble_image(text: str) -> Image:
                 lab = lab.strip()
                 if not _LABEL.match(lab):
                     raise ValueError(f"line {lineno}: bad label {lab!r}")
-                if lab.lower() in labels:
+                key = lab.lower()
+                if key in labels:
                     raise ValueError(f"line {lineno}: duplicate label {lab}")
                 if pc >= IMEM_WORDS:
                     raise ValueError(
                         f"line {lineno}: label address {pc} ≥ IMEM_WORDS ({IMEM_WORDS})"
                     )
-                labels[lab.lower()] = pc
+                labels[key] = pc
                 line = rest.strip()
                 if not line:
                     break
@@ -166,17 +170,47 @@ def assemble_image(text: str) -> Image:
                 break
 
     if pc > IMEM_WORDS:
-        raise ValueError(f"program too long: {pc} > {IMEM_WORDS}")
+        raise ValueError(f"program too long: {pc - base} words ending past {IMEM_WORDS}")
 
     words: list[int] = []
     for lineno, line in lines:
         try:
-            words.append(_assemble_one(line, labels, len(words)))
+            # Labels are absolute; encode JMP against absolute addresses.
+            words.append(_assemble_one(line, labels, base + len(words)))
         except Exception as e:
             raise ValueError(f"line {lineno}: {e}") from e
-    if len(words) > IMEM_WORDS:
-        raise ValueError(f"program too long: {len(words)} > {IMEM_WORDS}")
+    if base + len(words) > IMEM_WORDS:
+        raise ValueError(f"program too long: {base + len(words)} > {IMEM_WORDS}")
     return Image(words=words, symbols=dict(labels))
+
+
+def link_threads(sources: list[str]) -> Image:
+    """Link one source file per thread into a single IMEM image (ISS-06).
+
+    T0's code is placed first, then T1's. Labels are local to each file.
+    The symbol table contains `t0_start` / `t1_start` (first instruction of
+    each file, or that file's `start:` label) and every label as `t<n>.<label>`.
+    """
+    if not sources:
+        raise ValueError("link_threads needs at least one source")
+    if len(sources) > 2:
+        raise ValueError("link_threads supports at most two threads")
+
+    words: list[int] = []
+    symbols: dict[str, int] = {}
+    for t, src in enumerate(sources):
+        base = len(words)
+        img = assemble_image(src, base=base)
+        words.extend(img.words)
+        if len(words) > IMEM_WORDS:
+            raise ValueError(f"combined image too large: {len(words)} > {IMEM_WORDS}")
+        for lab, addr in img.symbols.items():
+            symbols[f"t{t}.{lab}"] = addr
+        if "start" in img.symbols:
+            symbols[f"t{t}_start"] = img.symbols["start"]
+        else:
+            symbols[f"t{t}_start"] = base
+    return Image(words=words, symbols=symbols)
 
 
 def _assemble_one(line: str, labels: dict[str, int], pc: int) -> int:

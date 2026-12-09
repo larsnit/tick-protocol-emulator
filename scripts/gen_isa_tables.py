@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "sw"))
 
+from tick.cfg2 import cfg_map_markdown  # noqa: E402
 from tick.isa import (  # noqa: E402
     AluFn,
     ErrBit,
@@ -22,6 +23,8 @@ from tick.isa import (  # noqa: E402
 
 BEGIN = "<!-- BEGIN ISA_V1_TABLES -->"
 END = "<!-- END ISA_V1_TABLES -->"
+BEGIN_CFG = "<!-- BEGIN CFG_V2_MAP -->"
+END_CFG = "<!-- END CFG_V2_MAP -->"
 
 
 def _op_rows() -> list[str]:
@@ -224,6 +227,18 @@ def tables_in_doc(doc: str) -> str:
     return doc[start:end].lstrip("\n")
 
 
+def cfg_tables_in_doc(doc: str) -> str:
+    if BEGIN_CFG not in doc or END_CFG not in doc:
+        raise ValueError(f"docs/isa.md missing {BEGIN_CFG} … {END_CFG} markers")
+    start = doc.index(BEGIN_CFG) + len(BEGIN_CFG)
+    end = doc.index(END_CFG)
+    return doc[start:end].lstrip("\n")
+
+
+def generated_cfg_markdown() -> str:
+    return cfg_map_markdown()
+
+
 def render_v1_section() -> str:
     body = generated_tables_markdown()
     return (
@@ -255,6 +270,35 @@ def patch_doc(doc: str) -> str:
         head, rest = doc.split("\n---\n", 1)
         return head + "\n---\n\n" + section + "\n---\n" + rest
     return section + "\n" + doc
+
+
+def patch_cfg_section(doc: str) -> str:
+    """Insert/replace the v2 config map under §2.1."""
+    body = generated_cfg_markdown()
+    block = (
+        "#### v2 map (CFG-07)\n"
+        "\n"
+        "Generated from `sw/tick/cfg2.py` by `scripts/gen_isa_tables.py`.\n"
+        "\n"
+        f"{BEGIN_CFG}\n"
+        f"{body}"
+        f"{END_CFG}\n"
+    )
+    if BEGIN_CFG in doc and END_CFG in doc:
+        pre = doc[: doc.index(BEGIN_CFG)]
+        marker = "#### v2 map (CFG-07)"
+        if marker in pre:
+            pre = pre[: pre.rindex(marker)]
+        post = doc[doc.index(END_CFG) + len(END_CFG) :]
+        if post.startswith("\n"):
+            post = post[1:]
+        return pre + block + "\n" + post.lstrip("\n")
+    anchor = "### 2.1 Configuration registers\n"
+    if anchor not in doc:
+        raise ValueError("docs/isa.md missing ### 2.1 Configuration registers")
+    # Place v2 map immediately after the §2.1 heading.
+    i = doc.index(anchor) + len(anchor)
+    return doc[:i] + "\n" + block + "\n" + doc[i:].lstrip("\n")
 
 
 def mark_v02_superseded(doc: str) -> str:
@@ -296,19 +340,25 @@ def main() -> int:
     path = ROOT / "docs" / "isa.md"
     doc = path.read_text()
     expected = generated_tables_markdown()
+    expected_cfg = generated_cfg_markdown()
     if args.check:
         try:
             found = tables_in_doc(doc)
+            found_cfg = cfg_tables_in_doc(doc)
         except ValueError as e:
             print(e, file=sys.stderr)
             return 1
         if found != expected:
             print("docs/isa.md tables out of sync with sw/tick/isa.py", file=sys.stderr)
             return 1
-        print("OK: docs/isa.md matches isa.py")
+        if found_cfg != expected_cfg:
+            print("docs/isa.md CFG v2 map out of sync with sw/tick/cfg2.py", file=sys.stderr)
+            return 1
+        print("OK: docs/isa.md matches isa.py and cfg2.py")
         return 0
     if args.write or not args.check:
         new = mark_v02_superseded(patch_doc(doc))
+        new = patch_cfg_section(new)
         path.write_text(new if new.endswith("\n") else new + "\n")
         print(f"wrote {path}")
     return 0
