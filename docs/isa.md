@@ -1,5 +1,7 @@
 # Protocol Emulator ASIC — ISA v0.2 ("Tick")
 
+> **Superseded by v1.0** — see [ISA v1.0 (Tick v2)](#isa-v10-tick-v2) below for opcodes, encodings, SPRs and jump conditions. The remaining sections are kept as the v0.2 narrative reference.
+
 *v0.1 written 29 September 2026; updated to v0.2 on 30 September 2026 after the
 repo review.*
 
@@ -10,6 +12,146 @@ ISS and the RTL.
 This document is the complete ISA specification. The software encoding table in
 `sw/tick/isa.py` must match it; the cycle-accurate ISS in `sw/tick/iss.py` is the
 executable reference.
+
+---
+
+## ISA v1.0 (Tick v2)
+
+Generated from `sw/tick/isa.py` by `scripts/gen_isa_tables.py`. Do not edit the
+tables by hand — change `isa.py` and re-run the script (ISS-04).
+
+<!-- BEGIN ISA_V1_TABLES -->
+### Opcodes
+
+| Op | Code | Notes |
+|---|---|---|
+| SET | `0b0000` | `SET[.T][.E]` |
+| IN | `0b0001` | `IN[.T]` |
+| WAIT | `0b0010` | `WAIT` / `WAIT.Q` (Q bit) |
+| JMP | `0b0011` | 7-bit address |
+| LDI | `0b0100` |  |
+| ALU | `0b0101` | MOV ADD SUB AND OR XOR CMP SHR |
+| XFER | `0b0110` | n−1 stored |
+| PULL | `0b0111` | `PULL[.NB]` |
+| PUSH | `0b1000` |  |
+| MFS | `0b1001` |  |
+| MTS | `0b1010` |  |
+| LDM | `0b1011` | `LDM` / `STM` (store bit) |
+| ALUI | `0b1100` | ADDI ANDI XORI CMPI |
+| *(reserved)* | `0b1101`–`0b1111` | NOP + sticky `ERR.ILL` (CORE-13) |
+
+### Jump conditions
+
+| Code | Name | Meaning |
+|---|---|---|
+| 0 | AL | Always |
+| 1 | Z | Zero |
+| 2 | NZ | Not zero |
+| 3 | C | Carry / last bit set |
+| 4 | NC | Carry / last bit clear |
+| 5 | r1-- | `r1--`; jump if was non-zero |
+| 6 | E0 | Event 0 from last WAIT |
+| 7 | E1 | Event 1 from last WAIT |
+| 8 | E2 | Event 2 from last WAIT |
+| 9 | E3 | Event 3 from last WAIT |
+| 10 | TK | Tick ended the last WAIT |
+| 11 | LAST | Last PULL carried LAST |
+| 12 | CMD | Last PULL was a command byte |
+| 13 | HE | Host FIFO empty |
+| 14 | ERR | Any sticky error |
+| 15 | ARB | Sticky `ERR.ARB` |
+
+### Special registers (SPR)
+
+| Code | Name | Access | Meaning |
+|---|---|---|---|
+| 0 | RX | R | Engine result low byte |
+| 1 | RXH | R | Engine result high bits |
+| 2 | TIME_L | R | TIME low (latches TIME_H) |
+| 3 | TIME_H | R | TIME high latched |
+| 4 | EVF | R | Events from last WAIT |
+| 5 | ERR | R/W | Sticky errors (W1C); bit 6 = ILL |
+| 6 | PER_L | W | Period low |
+| 7 | PER_M | W | Period mid |
+| 8 | PER_H | W | Period high |
+| 9 | PHASE_L | W | Phase low |
+| 10 | PHASE_H | W | Phase high |
+| 11 | ECFG | R/W | Engine config alias |
+| 12 | PC | R/W | PC; write = computed jump |
+| 13 | ID | R | Version / IMEM / thread count |
+| 14 | EVCLR | R/W | Latched-edge pending / clear |
+| 15 | SIG | R/W | Write: SIG pending on other thread; read: 0 |
+
+### Encoding
+
+| Syntax | Encoding |
+|---|---|
+| `SET[.T][.E] mask, val` | `0000 T E mmmm vvvv --` |
+| `IN[.T] lp` | `0001 T - ll ----------` |
+| `WAIT evmask[, tc]` | `0010 tt eeeee 0 -----` |
+| `WAIT.Q evmask[, tc]` | `0010 tt eeeee 1 -----` |
+| `JMP cond, addr` | `0011 cccc aaaaaaa -` |
+| `LDI rd, imm8` | `0100 dd -- iiiiiiii` |
+| `ALU fn rd, rs` | `0101 fff dd ss -----` |
+| `XFER [rs,] n, mode` | `0110 ss nnnn mm ----` |
+| `PULL[.NB] rd` | `0111 dd b ---------` |
+| `PUSH rs, tag` | `1000 ss gg --------` |
+| `MFS rd, spr` | `1001 dd rrrr ------` |
+| `MTS spr, rs` | `1010 ss rrrr ------` |
+| `LDM rd, [rb+off]` | `1011 0 dd bb oooooo -` |
+| `STM rs, [rb+off]` | `1011 1 ss bb oooooo -` |
+| `ADDI/ANDI/XORI/CMPI rd, imm8` | `1100 ff dd iiiiiiii` |
+| reserved | `1101`–`1111` |
+
+### ERR bits, event kinds, ALUI, WAIT `tc`, ALU fn
+
+| Bit | Name |
+|---|---|
+| 0 | MISS |
+| 1 | UNDER |
+| 2 | OVERRUN |
+| 3 | ARB |
+| 4 | MAP |
+| 5 | CFG |
+| 6 | ILL |
+
+| Kind | Name |
+|---|---|
+| 0 | LEVEL_LOW |
+| 1 | LEVEL_HIGH |
+| 2 | EDGE_RISE |
+| 3 | EDGE_FALL |
+| 4 | QUAL_FALL_WHILE_HIGH |
+| 5 | QUAL_RISE_WHILE_HIGH |
+| 6 | HOST_DATA |
+| 7 | HOST_SPACE |
+| 8 | SIG |
+
+| `ff` | Mnemonic |
+|---|---|
+| `00` | ADDI |
+| `01` | ANDI |
+| `10` | XORI |
+| `11` | CMPI |
+
+| `tc` | Name |
+|---|---|
+| `00` | (none) |
+| `01` | rearm |
+| `10` | stop |
+| `11` | idle |
+
+| Code | ALU fn |
+|---|---|
+| 0 | MOV |
+| 1 | ADD |
+| 2 | SUB |
+| 3 | AND |
+| 4 | OR |
+| 5 | XOR |
+| 6 | CMP |
+| 7 | SHR |
+<!-- END ISA_V1_TABLES -->
 
 ---
 
@@ -398,6 +540,8 @@ Write-1-to-clear via `MTS ERR`.
 
 ## 3. Instruction set (11 of 16 opcodes)
 
+*(Superseded by v1.0.)*
+
 | Op | Syntax | Effect |
 |---|---|---|
 | SET | `SET[.T][.E] mask, val` | Drive logical pins. `.E` sets output-enables instead. `.T` = at the next free tick. Open-drain pins treat 0 as drive-low and 1 as release |
@@ -422,6 +566,8 @@ Write-1-to-clear via `MTS ERR`.
 | 11 | `idle` | Timer stopped at entry | **Illegal** |
 
 ### 3.1 Jump conditions (4 bits)
+
+*(Superseded by v1.0.)*
 
 | Code | Name | Meaning |
 |---|---|---|
@@ -476,6 +622,8 @@ takes. Soft host-data wake-ups must not clear a `MFS RX` / `PULL` block.
 
 ### 3.2 Special registers (4 bits)
 
+*(Superseded by v1.0.)*
+
 | Code | Name | Access | Meaning |
 |---|---|---|---|
 | 0 | RX | R | Low byte of the last completed engine result; blocks until one is available; sets C := bit 8 |
@@ -505,6 +653,8 @@ takes. Soft host-data wake-ups must not clear a `MFS RX` / `PULL` block.
 `MTS ECFG` writes those fields; `MFS ECFG` and a host config readback see the same values. **Bit order (`MSB_FIRST`) is captured per job when the XFER is posted.** Clock fields (`CLK_EN`/`CPOL`/`CPHA`) take effect as the ISS applies them; changing them while jobs are queued is **not** something programs should rely on.
 
 ### 3.3 Encoding
+
+*(Superseded by v1.0.)*
 
 Every instruction fits in 16 bits with spare bits left. Unchanged from v0.1.
 
@@ -749,27 +899,44 @@ pattern ticks make ineffective.
 Generic Yosys cells are not IHP cells; re-measure after mapping to the IHP
 library and after the second context is added.
 
----
+## 9. Open questions and known limitations
 
-## 9. Open questions
+### Open (to decide before the ISA freeze)
 
-1. **Engine-clock approval:** field placement, CPHA = 0 first-bit timing; whether the I2C
-   SCL-release wait makes it in.
-2. **Barrel vs two independent issue paths.** The ISA is the same either way;
-   decide with synthesis numbers. The RTL has one context so far.
-3. **Replies that depend on the command just received** (SPI register reads,
-   answer due within half an SCLK period). I2C solves it by stretching; SPI needs
-   dummy cycles or a hardware lookup assist.
-4. **`IN.T` in the RTL:** its own queue kind, or a 1-bit `XFER in` internally?
-   (The RTL queue kinds are currently empty / SET / XFER / WAIT.)
-5. **Result latch:** one latch plus an overrun flag has been enough so far. Check
-   against I2C and JTAG.
-6. **Pins per context:** four logical pins covers SPI, I2C, JTAG and USB. Check
-   against the PS/2 and WS2812 timelines.
-7. **Capture/monitor mode:** a plain program works; a hardware capture job would
-   do better at fast edge rates.
-8. **Inter-context data path** (weakness #11 is still open).
-9. **Clock choice:** at 50 MHz a 10BASE-T half-bit is 2.5 cycles. Confirm the
-   harness clock before designing a Manchester mode.
-10. **`TIME` width:** 16 bits covers 1.3 ms at 50 MHz, too short to autobaud
-    below ~800 baud. Widen it, or add a prescaler.
+1. **`TIME` width.** `TIME` is 16 bits, which covers 1.3 ms at 50 MHz. That is
+   too short to measure bit times below about 800 baud (e.g. for autobaud).
+   Options: add a prescaler, widen the counter, or document the limit.
+2. **Second-context address range.** The configuration addresses of context 1
+   (`0x30`–`0x4F`) are reserved because only one context is built. Define what
+   they do: read as 0 and ignore writes (proposed), or reject writes with
+   `ERR.CFG`. The hardware should not keep storage for them.
+
+### Known limitations
+
+- **One program context.** The ISA reserves room for a second context; this
+  chip implements one.
+- **Replies that depend on the byte just received** (e.g. an SPI register read
+  where the address and the data are in consecutive bytes) can't be computed in
+  time at full SCLK speed: at `f_clk/8` there are only about 4 cycles between
+  the last bit in and the first bit out. Such protocols need a dummy byte
+  between address and data, or a slower clock.
+- **No hardware capture mode.** Capturing edges is a plain program
+  (`WAIT` edge → `MFS TIME` → `PUSH`), so the maximum capture rate is limited by
+  the instructions per edge.
+- **No wait-for-SCL-release in the engine clock.** An I2C target stretches the
+  clock through the MISS stretch policy instead.
+- **No Manchester mode.** 10BASE-T and similar line codes are not supported.
+- **Clock.** 50 MHz at nominal conditions; about 36 MHz guaranteed at the
+  worst-case corner (1.08 V, 125 °C). All protocol rates scale with `f_clk`.
+- **Not verified:** JTAG and PS/2 programs. The result latch and the four
+  logical pins per context are sufficient for UART, SPI, I2C and WS2812.
+
+### Resolved
+
+- **Engine clock:** two ticks per bit, CPOL/CPHA in the configuration map and
+  the `ECFG` alias. With CPHA = 0 the first bit is driven when the transfer
+  becomes active.
+- **`IN.T`:** an internal 1-bit `XFER in` that does not change the result latch.
+- **Result latch:** one latch plus an overrun flag (`ERR.OVERRUN`, `JMP ERR`).
+- **Pins per context:** four logical pins, each mapped to any of the eight
+  `uio` pins.

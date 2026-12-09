@@ -3,29 +3,47 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 from .isa import (
     ALU_NAMES,
+    ALUI_NAMES,
+    IMEM_WORDS,
     JMP_NAMES,
     PUSH_TAG_NAMES,
     SPR_NAMES,
     TC_NAMES,
     XFER_MODE_NAMES,
     encode_alu,
+    encode_alui,
     encode_in,
     encode_jmp,
     encode_ldi,
+    encode_ldm,
     encode_mfs,
     encode_mts,
     encode_pull,
     encode_push,
     encode_set,
+    encode_stm,
     encode_wait,
     encode_xfer,
 )
 
 _REG = re.compile(r"^r([0-3])$", re.I)
 _LABEL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_MEM = re.compile(
+    r"^\[\s*r([0-3])\s*(?:\+\s*(0x[0-9a-fA-F]+|\d+))?\s*\]$",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class Image:
+    """Linked instruction image with a symbol table (ISS-05)."""
+
+    words: list[int]
+    symbols: dict[str, int]
 
 
 def _reg(tok: str) -> int:
@@ -100,8 +118,25 @@ def _evmask(tok: str) -> int:
     return mask
 
 
+def _mem_operand(tok: str) -> tuple[int, int]:
+    """Parse [rb] or [rb+off] → (rb, off)."""
+    m = _MEM.match(tok.strip())
+    if not m:
+        raise ValueError(f"expected [rb] or [rb+off], got {tok!r}")
+    rb = int(m.group(1))
+    off = int(m.group(2), 0) if m.group(2) is not None else 0
+    if not 0 <= off <= 63:
+        raise ValueError(f"off out of range (0..63): {off}")
+    return rb, off
+
+
 def assemble(text: str) -> list[int]:
     """Assemble assembly text into a list of 16-bit words."""
+    return assemble_image(text).words
+
+
+def assemble_image(text: str) -> Image:
+    """Assemble into an image with symbol table (t0_start / t1_start → START_PC)."""
     lines: list[tuple[int, str]] = []
     labels: dict[str, int] = {}
     pc = 0
@@ -117,6 +152,10 @@ def assemble(text: str) -> list[int]:
                     raise ValueError(f"line {lineno}: bad label {lab!r}")
                 if lab.lower() in labels:
                     raise ValueError(f"line {lineno}: duplicate label {lab}")
+                if pc >= IMEM_WORDS:
+                    raise ValueError(
+                        f"line {lineno}: label address {pc} ≥ IMEM_WORDS ({IMEM_WORDS})"
+                    )
                 labels[lab.lower()] = pc
                 line = rest.strip()
                 if not line:
@@ -126,19 +165,22 @@ def assemble(text: str) -> list[int]:
                 pc += 1
                 break
 
+    if pc > IMEM_WORDS:
+        raise ValueError(f"program too long: {pc} > {IMEM_WORDS}")
+
     words: list[int] = []
     for lineno, line in lines:
         try:
             words.append(_assemble_one(line, labels, len(words)))
         except Exception as e:
             raise ValueError(f"line {lineno}: {e}") from e
-    if len(words) > 64:
-        raise ValueError(f"program too long: {len(words)} > 64")
-    return words
+    if len(words) > IMEM_WORDS:
+        raise ValueError(f"program too long: {len(words)} > {IMEM_WORDS}")
+    return Image(words=words, symbols=dict(labels))
 
 
 def _assemble_one(line: str, labels: dict[str, int], pc: int) -> int:
-    # mnemonic may include .T .E .NB suffixes
+    # mnemonic may include .T .E .NB .Q suffixes
     parts = line.replace(",", " ").split()
     if not parts:
         raise ValueError("empty")
@@ -149,10 +191,9 @@ def _assemble_one(line: str, labels: dict[str, int], pc: int) -> int:
     timed = "t" in suffixes
     oe = "e" in suffixes
     nb = "nb" in suffixes
+    q = "q" in suffixes
 
     if base == "set":
-        mask, val = _parse_set_args(" ".join(parts[1:]).replace(" ", ""))
-        # re-parse with commas preserved
         raw_args = line.split(None, 1)[1] if len(parts) > 1 else ""
         mask, val = _parse_set_args(raw_args)
         return encode_set(timed, oe, mask, val)
@@ -171,7 +212,7 @@ def _assemble_one(line: str, labels: dict[str, int], pc: int) -> int:
         return encode_in(timed, lp)
 
     if base == "wait":
-        # WAIT evmask[, tc]
+        # WAIT[.Q] evmask[, tc]
         if not args:
             raise ValueError("WAIT needs event mask")
         tc_name = None
@@ -182,13 +223,15 @@ def _assemble_one(line: str, labels: dict[str, int], pc: int) -> int:
             ev_tok = " ".join(args)
         mask = _evmask(ev_tok)
         tc = TC_NAMES[tc_name]
+        if q and (mask & (1 << 4)):
+            raise ValueError("WAIT.Q with tick in the mask is illegal")
         # Illegal: TICK with tc=rearm/idle (stops the timer the WAIT is waiting on).
         if (mask & (1 << 4)) and tc_name in ("rearm", "idle"):
             raise ValueError(
                 "WAIT with tick and tc=rearm/idle is illegal "
                 "(would stop the timer being waited on)"
             )
-        return encode_wait(tc, mask)
+        return encode_wait(tc, mask, q=q)
 
     if base == "jmp":
         if len(args) == 1:
@@ -203,6 +246,8 @@ def _assemble_one(line: str, labels: dict[str, int], pc: int) -> int:
             addr = labels[dest]
         else:
             addr = int(dest, 0)
+        if not 0 <= addr < IMEM_WORDS:
+            raise ValueError(f"JMP address out of range: {addr}")
         return encode_jmp(cond, addr)
 
     if base == "ldi":
@@ -216,6 +261,11 @@ def _assemble_one(line: str, labels: dict[str, int], pc: int) -> int:
             raise ValueError("ALU needs fn rd rs")
         fn = ALU_NAMES[args[0].lower()]
         return encode_alu(fn, _reg(args[1]), _reg(args[2]))
+
+    if base in ALUI_NAMES:
+        if len(args) != 2:
+            raise ValueError(f"{base.upper()} needs rd, imm8")
+        return encode_alui(ALUI_NAMES[base], _reg(args[0]), _imm8(args[1]))
 
     if base == "xfer":
         # XFER [rs,] n, mode   or XFER n, mode (rs ignored for in-only)
@@ -259,6 +309,18 @@ def _assemble_one(line: str, labels: dict[str, int], pc: int) -> int:
             rs = _reg(args[0])
             spr = SPR_NAMES[args[1].lower()]
         return encode_mts(rs, spr)
+
+    if base == "ldm":
+        if len(args) != 2:
+            raise ValueError("LDM needs rd, [rb+off]")
+        rb, off = _mem_operand(args[1])
+        return encode_ldm(_reg(args[0]), rb, off)
+
+    if base == "stm":
+        if len(args) != 2:
+            raise ValueError("STM needs rs, [rb+off]")
+        rb, off = _mem_operand(args[1])
+        return encode_stm(_reg(args[0]), rb, off)
 
     if base == "nop":
         return encode_alu(ALU_NAMES["mov"], 0, 0)

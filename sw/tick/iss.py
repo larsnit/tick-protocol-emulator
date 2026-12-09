@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import IntEnum
 from typing import Optional
 
 from .isa import (
@@ -16,6 +15,7 @@ from .isa import (
     N_LOGICAL_PINS,
     READBACK_LATENCY,
     AluFn,
+    EventKind,
     JmpCond,
     MissPolicy,
     Op,
@@ -34,17 +34,6 @@ from .isa import (
 _SYNC_DEPTH = 2
 _OWN_SAMPLE_DELAY = READBACK_LATENCY - _SYNC_DEPTH
 assert _OWN_SAMPLE_DELAY >= 0
-
-
-class EventKind(IntEnum):
-    LEVEL_LOW = 0
-    LEVEL_HIGH = 1
-    EDGE_RISE = 2
-    EDGE_FALL = 3
-    QUAL_FALL_WHILE_HIGH = 4
-    QUAL_RISE_WHILE_HIGH = 5
-    HOST_DATA = 6
-    HOST_SPACE = 7
 
 
 @dataclass
@@ -897,6 +886,8 @@ class Machine:
 
         if op == Op.JMP:
             if self._eval_cond(c, d["cond"]):
+                # v1.0 JMP address is 7 bits (isa decode); mask keeps legacy 6-bit PC
+                # width in this ISS until the barrel core (G0-2) widens PC.
                 c.pc = d["addr"] & 0x3F
             else:
                 c.pc = next_pc
