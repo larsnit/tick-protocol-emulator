@@ -12,7 +12,7 @@ from tick.cfg2 import LINKERR_OVERFLOW
 from tick.isa import HOST_FIFO_DEPTH, JmpCond, PinMode, encode_jmp
 from tick.iss2 import Chip, N_PINS
 
-from conftest import boot, make_cfg, ones
+from conftest import boot, make_cfg, ones, visible_in_cycle
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -144,7 +144,7 @@ def test_CON05_input_latency():
     """Pad low from cycle M → visible exactly M+2 (unfiltered) / M+3 (filtered)."""
 
     def visible_series(filtered: bool, stim):
-        """stim(cycle) -> pad0 level; returns dict cycle -> visible."""
+        """stim(cycle) -> pad0 level; returns dict cycle -> visible_in_cycle label."""
         src = "hang: JMP AL, hang\n"
         img = link_threads([src, src])
         pins = [
@@ -161,16 +161,15 @@ def test_CON05_input_latency():
         cfg = make_cfg(t0={"pins": pins}, start0=0, start1=img.symbols["t1_start"])
         chip = Chip(img, cfg)
         boot(chip, enable=(True, False), settle=3)
-        # Drain sync to high
         for _ in range(6):
             chip.step(ones())
         vis = {}
         for _ in range(20):
-            cy = chip.cycle
+            cy, val = visible_in_cycle(chip, 0, 0)
             pads = ones()
             pads[0] = stim(cy) & 1
             chip.step(pads)
-            vis[cy] = chip.visible_lp(0, 0)
+            vis[cy] = val
         return vis
 
     M = 10
@@ -186,7 +185,6 @@ def test_CON05_input_latency():
     assert vf[M + 2] == 1
     assert vf[M + 3] == 0
 
-    # 1-cycle glitch at M must be rejected by the filter.
     def glitch(cy):
         return 0 if cy == M else 1
 
@@ -225,6 +223,7 @@ def test_CON06_own_readback():
         a = None
         vis_at = {}
         for _ in range(20):
+            cy, val = visible_in_cycle(chip, 0, 0)
             chip.step(ones())
             tr = chip.trace[-1]
             if (
@@ -233,7 +232,7 @@ def test_CON06_own_readback():
                 and tr["accepted"][0].val == 0
             ):
                 a = tr["cycle"]
-            vis_at[tr["cycle"]] = chip.visible_lp(0, 0)
+            vis_at[cy] = val
         assert a is not None
         return a, vis_at
 
@@ -244,6 +243,122 @@ def test_CON06_own_readback():
     a2, vis2 = run(True)
     assert vis2[a2 + 3] == 1
     assert vis2[a2 + 4] == 0
+
+
+def _in_line(n: int = 40) -> str:
+    return "\n".join(["IN lp0"] * n) + "\nhang: JMP AL, hang\n"
+
+
+def test_CON05_seen_by_IN():
+    """External pad low from M: first IN with C=0 is in cycle M+2 (M+3 filtered)."""
+    img = link_threads([_in_line(), _in_line()])
+
+    def first_c_clear(filtered: bool) -> tuple[int, int]:
+        pins = [
+            {
+                "physical": 0,
+                "mode": PinMode.INPUT,
+                "idle": 1,
+                "glitch_filter": filtered,
+            },
+            {"physical": 1, "mode": PinMode.INPUT, "idle": 1},
+            {"physical": 2, "mode": PinMode.INPUT, "idle": 1},
+            {"physical": 3, "mode": PinMode.INPUT, "idle": 1},
+        ]
+        cfg = make_cfg(
+            t0={"pins": pins},
+            t1={"pins": pins},
+            start0=0,
+            start1=img.symbols["t1_start"],
+        )
+        chip = Chip(img, cfg)
+        boot(chip, enable=(True, True), settle=3)
+        for _ in range(6):
+            chip.step(ones())
+        M = chip.cycle
+        first = None
+        for _ in range(16):
+            cy = chip.cycle
+            pads = ones()
+            pads[0] = 0 if cy >= M else 1
+            chip.step(pads)
+            tr = chip.trace[-1]
+            if tr["slot"] is None:
+                continue
+            t = tr["slot"]
+            # IN sets C := pin; after X, C clear means saw low.
+            if not chip.core.threads[t].c and first is None:
+                first = tr["cycle"]
+        assert first is not None
+        return M, first
+
+    M, first = first_c_clear(False)
+    assert first == M + 2, (M, first)
+
+    M, first = first_c_clear(True)
+    assert first == M + 3, (M, first)
+
+
+def test_CON06_seen_by_IN():
+    """Own SET accepted in a: first IN with C=0 is in cycle a+3 (a+4 filtered)."""
+
+    def first_after_own_set(filtered: bool) -> tuple[int, int]:
+        # T0: SET then stream of IN; T1: IN stream (same phys pin).
+        t0 = "SET lp0=0\n" + _in_line(40)
+        t1 = _in_line(40)
+        img = link_threads([t0, t1])
+        pins0 = [
+            {
+                "physical": 0,
+                "mode": PinMode.PUSHPULL,
+                "idle": 1,
+                "glitch_filter": filtered,
+            },
+            {"physical": 1, "mode": PinMode.INPUT, "idle": 1},
+            {"physical": 2, "mode": PinMode.INPUT, "idle": 1},
+            {"physical": 3, "mode": PinMode.INPUT, "idle": 1},
+        ]
+        pins1 = [
+            {
+                "physical": 0,
+                "mode": PinMode.INPUT,
+                "idle": 1,
+                "glitch_filter": filtered,
+            },
+            {"physical": 5, "mode": PinMode.INPUT, "idle": 1},
+            {"physical": 6, "mode": PinMode.INPUT, "idle": 1},
+            {"physical": 7, "mode": PinMode.INPUT, "idle": 1},
+        ]
+        cfg = make_cfg(
+            t0={"pins": pins0},
+            t1={"pins": pins1},
+            start0=0,
+            start1=img.symbols["t1_start"],
+        )
+        chip = Chip(img, cfg)
+        chip.run = True
+        chip.enable = [True, True]
+        chip.step(ones())  # enable edge
+        a = None
+        first = None
+        for _ in range(24):
+            chip.step(ones())
+            tr = chip.trace[-1]
+            if a is None and tr["accepted"][0] is not None:
+                a = tr["cycle"]
+            if a is not None and tr["slot"] is not None and first is None:
+                t = tr["slot"]
+                # Skip the SET's own X; look for IN that saw low.
+                if tr["cycle"] > a and not chip.core.threads[t].c:
+                    first = tr["cycle"]
+        assert a is not None and first is not None
+        return a, first
+
+    a, first = first_after_own_set(False)
+    assert first == a + 3, (a, first)
+
+    a, first = first_after_own_set(True)
+    assert first == a + 4, (a, first)
 
 
 def test_CORE02_no_branch_penalty():

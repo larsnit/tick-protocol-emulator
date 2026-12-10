@@ -60,3 +60,11 @@ def boot(chip: Chip, enable=(True, True), settle: int = 3) -> None:
 
 def ones() -> list[int]:
     return [1] * N_PINS
+
+
+def visible_in_cycle(chip: Chip, t: int, lp: int) -> tuple[int, int]:
+    """Value that logic executing in the next ``step()`` sees.
+
+    Read *before* that step and label with that step's ``chip.cycle``.
+    """
+    return chip.cycle, chip.visible_lp(t, lp)

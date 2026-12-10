@@ -111,12 +111,6 @@ class PinState:
     filt: list[list[int]] = field(
         default_factory=lambda: [[1, 1, 1] for _ in range(N_PINS)]
     )
-    # Registered drive into the sync path only (PIN-03 / CON-06): one cycle
-    # behind the combinatorial pad (ISS-07). Not used for chip.pad_out.
-    sample_out: list[int] = field(default_factory=lambda: [0] * N_PINS)
-    sample_oe: list[int] = field(default_factory=lambda: [0] * N_PINS)
-    # Registered external pad_in into the sync path (CON-05: visible M+2).
-    ext_r: list[int] = field(default_factory=lambda: [1] * N_PINS)
     # Losers of PIN-05 conflicts this cycle (visible to core next cycle).
     map_losers: list[tuple[int, int]] = field(default_factory=list)
 
@@ -302,19 +296,12 @@ class PinUnit:
         nxt = PinState(
             sync=deepcopy(cur.pins.sync),
             filt=deepcopy(cur.pins.filt),
-            sample_out=list(out),
-            sample_oe=list(oe),
-            ext_r=list(cur.pad_in),
             map_losers=losers,
         )
-        # PIN-01/PIN-03: sync samples registered prior pad / ext (CON-05/06).
-        # chip.pad_out stays combinatorial on committed lanes (ISS-07).
+        # PIN-01 / PIN-03 / ISS-07: first sync stage samples this cycle's pad
+        # level (combinational resolve when OE, else pad_in). Two flops → visible.
         for p in range(N_PINS):
-            sample = (
-                cur.pins.sample_out[p]
-                if cur.pins.sample_oe[p]
-                else cur.pins.ext_r[p]
-            )
+            sample = out[p] if oe[p] else (cur.pad_in[p] & 1)
             s0, _s1 = cur.pins.sync[p]
             nxt.sync[p] = [sample, s0]
             synced_next = s0
