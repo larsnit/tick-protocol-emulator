@@ -8,15 +8,12 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .assembler import Image
-from .cfg2 import Cfg2, ThreadCfg
+from .cfg2 import LINKERR_OVERFLOW, Cfg2
 from .isa import (
     DMEM_BYTES,
     HOST_FIFO_DEPTH,
+    ID_V2,
     IMEM_WORDS,
-    L_IN,
-    L_IN_FILTERED,
-    L_OUT,
-    L_OWN,
     N_LOGICAL_PINS,
     N_THREADS,
     AluFn,
@@ -25,9 +22,7 @@ from .isa import (
     JmpCond,
     Op,
     PinMode,
-    PushTag,
     Spr,
-    WaitTc,
     decode,
 )
 
@@ -67,7 +62,6 @@ class ThreadState:
     evf: int = 0
     waiting: bool = False
     wait_reason: str = ""  # fifo_pull | fifo_push | mfs_rx | lane
-    enabled: bool = False
     miss: bool = False
     under: bool = False
     overrun: bool = False
@@ -80,7 +74,6 @@ class ThreadState:
     result_valid: bool = False
     time_latch: int = 0
     time: int = 0
-    enable_holdoff: bool = False  # CORE-12: skip X on enable-registration cycle
 
 
 @dataclass
@@ -88,14 +81,15 @@ class CoreState:
     threads: list[ThreadState] = field(
         default_factory=lambda: [ThreadState() for _ in range(N_THREADS)]
     )
+    # Registered ENABLE (CORE-12 / ISS-07): X in cycle c uses enable_r from c−1.
+    enable_r: list[bool] = field(default_factory=lambda: [False, False])
     parity: int = 0
     issued: list[Optional[LaneReq]] = field(default_factory=lambda: [None, None])
-    # DMEM write from this X (applied at commit)
-    dmem_store: Optional[tuple[int, int]] = None  # (addr, data)
-    # FIFO intents from this X
-    fifo_pull: Optional[int] = None  # thread
-    fifo_push: Optional[tuple[int, int, int]] = None  # (t, tag, data)
-    map_err_set: list[bool] = field(default_factory=lambda: [False, False])
+    dmem_store: Optional[tuple[int, int]] = None
+    fifo_pull: Optional[int] = None
+    fifo_push: Optional[tuple[int, int, int]] = None
+    # Which thread executed X this cycle (None = empty slot).
+    x_thread: Optional[int] = None
 
 
 @dataclass
@@ -104,8 +98,9 @@ class LaneState:
     accepting: Optional[LaneReq] = None
     lp_drive: list[int] = field(default_factory=lambda: [1] * N_LOGICAL_PINS)
     lp_oe: list[int] = field(default_factory=lambda: [0] * N_LOGICAL_PINS)
-    complete: bool = False  # wake from lane wait (stub unused)
-    reset_token: int = 0
+    complete: bool = False
+    # Rising enable seen this cycle (for idle drive / cancel).
+    enable_rise: bool = False
 
 
 @dataclass
@@ -116,18 +111,19 @@ class PinState:
     filt: list[list[int]] = field(
         default_factory=lambda: [[1, 1, 1] for _ in range(N_PINS)]
     )
-    pad_out: list[int] = field(default_factory=lambda: [0] * N_PINS)
-    pad_oe: list[int] = field(default_factory=lambda: [0] * N_PINS)
-    # phys -> which (thread, lp) won drive this cycle (for MAP); filled by compute
+    # Registered drive into the sync path only (PIN-03 / CON-06): one cycle
+    # behind the combinatorial pad (ISS-07). Not used for chip.pad_out.
+    sample_out: list[int] = field(default_factory=lambda: [0] * N_PINS)
+    sample_oe: list[int] = field(default_factory=lambda: [0] * N_PINS)
+    # Registered external pad_in into the sync path (CON-05: visible M+2).
+    ext_r: list[int] = field(default_factory=lambda: [1] * N_PINS)
+    # Losers of PIN-05 conflicts this cycle (visible to core next cycle).
     map_losers: list[tuple[int, int]] = field(default_factory=list)
 
 
 @dataclass
 class FifoBank:
-    """One direction FIFO with registered status."""
-
     entries: deque = field(default_factory=deque)
-    # registered status (visible to core next cycle / CON-07)
     count_r: int = 0
     empty_r: bool = True
     full_r: bool = False
@@ -141,8 +137,6 @@ class FifosState:
 
 @dataclass
 class ChipView:
-    """Committed snapshot readable by every block.compute()."""
-
     core: CoreState
     lanes: list[LaneState]
     pins: PinState
@@ -153,6 +147,8 @@ class ChipView:
     run: bool
     cycle: int
     pad_in: list[int]
+    # Host-written ENABLE for this cycle (commits into enable_r at end).
+    enable_w: list[bool]
 
 
 # ---------------------------------------------------------------------------
@@ -162,24 +158,14 @@ class ChipView:
 
 class Imem:
     def __init__(self, words: list[int]):
-        self.words = list(words) + [0] * (IMEM_WORDS - len(words))
+        self.words = list(words) + [0] * max(0, IMEM_WORDS - len(words))
         if len(self.words) > IMEM_WORDS:
             self.words = self.words[:IMEM_WORDS]
-
-    def read(self, addr: int) -> int:
-        return self.words[addr & (IMEM_WORDS - 1)]
 
 
 class Dmem:
     def __init__(self):
         self.data = bytearray(DMEM_BYTES)
-
-    def compute_apply_store(self, cur: ChipView, nxt_store: Optional[tuple[int, int]]) -> bytearray:
-        out = bytearray(cur.dmem)
-        if nxt_store is not None:
-            addr, val = nxt_store
-            out[addr % DMEM_BYTES] = val & 0xFF
-        return out
 
 
 class Lane:
@@ -190,13 +176,33 @@ class Lane:
 
     def compute(self, cur: ChipView) -> LaneState:
         st = deepcopy(cur.lanes[self.tid])
-        th_cfg = cur.cfg.threads[self.tid]
-        th = cur.core.threads[self.tid]
         st.accepting = None
         st.complete = False
+        st.enable_rise = False
+        th_cfg = cur.cfg.threads[self.tid]
+        en_r = cur.core.enable_r[self.tid]
+        en_w = cur.enable_w[self.tid]
 
-        # Enable rising handled via reset_token bump from Chip; apply idle (PIN-07).
-        if not th.enabled or not cur.run:
+        if en_w and not en_r:
+            # CORE-12: lane reset + idle drive on enable rising (commits this cycle).
+            st.enable_rise = True
+            st.credit = 3
+            st.accepting = None
+            for lp in range(N_LOGICAL_PINS):
+                mode = th_cfg.pinmode[lp]
+                idle = th_cfg.pinidle[lp] & 1
+                if mode == int(PinMode.PUSHPULL):
+                    st.lp_drive[lp] = idle
+                    st.lp_oe[lp] = 1
+                elif mode == int(PinMode.OPENDRAIN):
+                    st.lp_drive[lp] = idle
+                    st.lp_oe[lp] = 0 if idle else 1
+                else:
+                    st.lp_oe[lp] = 0
+            return st
+
+        if not en_r or not cur.run:
+            # PIN-06: disabled / RUN=0 → OE off (drive state retained).
             st.lp_oe = [0] * N_LOGICAL_PINS
             return st
 
@@ -208,16 +214,18 @@ class Lane:
         if req.kind == "set" and not req.timed:
             st.accepting = req
             for i in range(N_LOGICAL_PINS):
-                if req.mask & (1 << i):
-                    bit = 1 if (req.val & (1 << i)) else 0
-                    if req.oe:
-                        st.lp_oe[i] = bit
-                    else:
-                        mode = th_cfg.pinmode[i]
-                        if mode == int(PinMode.INPUT):
-                            continue
-                        st.lp_drive[i] = bit
-                        st.lp_oe[i] = 1
+                if not (req.mask & (1 << i)):
+                    continue
+                mode = th_cfg.pinmode[i]
+                # PIN-04: INPUT-mode logical pins never drive.
+                if mode == int(PinMode.INPUT):
+                    continue
+                bit = 1 if (req.val & (1 << i)) else 0
+                if req.oe:
+                    st.lp_oe[i] = bit
+                else:
+                    st.lp_drive[i] = bit
+                    st.lp_oe[i] = 1
             st.credit = 3
             return st
 
@@ -225,28 +233,29 @@ class Lane:
 
 
 class PinUnit:
-    def compute(self, cur: ChipView) -> PinState:
-        nxt = PinState(
-            sync=deepcopy(cur.pins.sync),
-            filt=deepcopy(cur.pins.filt),
-            pad_out=list(cur.pins.pad_out),
-            pad_oe=list(cur.pins.pad_oe),
-            map_losers=[],
-        )
-        # Pad register from committed lane drive (accept cycle a → pad at a+L_OUT).
+    @staticmethod
+    def resolve(
+        *,
+        run: bool,
+        enable_r: list[bool],
+        lanes: list[LaneState],
+        cfg: Cfg2,
+    ) -> tuple[list[int], list[int], list[tuple[int, int]]]:
+        """Combinational pad from committed lane state (ISS-07 / CON-04)."""
         drivers: list[list[tuple[int, int, int, int]]] = [[] for _ in range(N_PINS)]
-        # entries: (thread, lp, drive, mode)
         for t in range(N_THREADS):
-            th = cur.core.threads[t]
-            cfg = cur.cfg.threads[t]
-            lane = cur.lanes[t]
-            if not cur.run or not th.enabled:
+            if not run or not enable_r[t]:
                 continue
+            th_cfg = cfg.threads[t]
+            lane = lanes[t]
             for lp in range(N_LOGICAL_PINS):
-                phys = cfg.pinmap[lp] & 7
-                mode = cfg.pinmode[lp]
-                if lane.lp_oe[lp]:
-                    drivers[phys].append((t, lp, lane.lp_drive[lp] & 1, mode))
+                mode = th_cfg.pinmode[lp]
+                if mode == int(PinMode.INPUT):
+                    continue
+                if not lane.lp_oe[lp]:
+                    continue
+                phys = th_cfg.pinmap[lp] & 7
+                drivers[phys].append((t, lp, lane.lp_drive[lp] & 1, mode))
 
         out = [0] * N_PINS
         oe = [0] * N_PINS
@@ -258,7 +267,6 @@ class PinUnit:
             pp = [d for d in ds if d[3] == int(PinMode.PUSHPULL)]
             od = [d for d in ds if d[3] == int(PinMode.OPENDRAIN)]
             if len(pp) >= 1 and (len(pp) + len(od)) >= 2:
-                # PIN-05: lowest (thread, lp) wins
                 ranked = sorted(ds, key=lambda x: (x[0], x[1]))
                 win = ranked[0]
                 out[p] = win[2]
@@ -269,7 +277,6 @@ class PinUnit:
                 out[p] = pp[0][2]
                 oe[p] = 1
             elif od:
-                # wired-AND: drive 0 if any drives 0; OE if any drives 0
                 drive0 = any(d[2] == 0 for d in od)
                 if drive0:
                     out[p] = 0
@@ -281,31 +288,42 @@ class PinUnit:
                 out[p] = ds[0][2]
                 oe[p] = 1
 
-        if not cur.run:
+        if not run:
             oe = [0] * N_PINS
+        return out, oe, losers
 
-        # L_OUT: register pad from resolved drive (action → pad next cycle).
-        nxt.pad_out = out
-        nxt.pad_oe = oe
-        nxt.map_losers = losers
-
-        # PIN-01: sync every cycle; sample pad (driven value if OE — PIN-03).
+    def compute(self, cur: ChipView) -> PinState:
+        out, oe, losers = self.resolve(
+            run=cur.run,
+            enable_r=cur.core.enable_r,
+            lanes=cur.lanes,
+            cfg=cur.cfg,
+        )
+        nxt = PinState(
+            sync=deepcopy(cur.pins.sync),
+            filt=deepcopy(cur.pins.filt),
+            sample_out=list(out),
+            sample_oe=list(oe),
+            ext_r=list(cur.pad_in),
+            map_losers=losers,
+        )
+        # PIN-01/PIN-03: sync samples registered prior pad / ext (CON-05/06).
+        # chip.pad_out stays combinatorial on committed lanes (ISS-07).
         for p in range(N_PINS):
-            sample = cur.pins.pad_out[p] if cur.pins.pad_oe[p] else (cur.pad_in[p] & 1)
-            s0, s1 = cur.pins.sync[p]
+            sample = (
+                cur.pins.sample_out[p]
+                if cur.pins.sample_oe[p]
+                else cur.pins.ext_r[p]
+            )
+            s0, _s1 = cur.pins.sync[p]
             nxt.sync[p] = [sample, s0]
-            # filter history shifts from sync output (s0 was previous first stage;
-            # visible sync is s1 in committed; shift filt from new s1 path)
-            # After this cycle, synced value visible is nxt.sync[p][1] (== old s0).
-            synced_next = s0  # value becoming visible this commit
-            h0, h1, h2 = cur.pins.filt[p]
+            synced_next = s0
+            h0, h1, _h2 = cur.pins.filt[p]
             nxt.filt[p] = [synced_next, h0, h1]
-
         return nxt
 
     @staticmethod
     def visible_phys(cur: ChipView, phys: int, filtered: bool) -> int:
-        """Level visible to consumers this cycle (CON-05 / CON-06 path)."""
         if filtered:
             a, b, c = cur.pins.filt[phys]
             return 1 if (a + b + c) >= 2 else 0
@@ -314,19 +332,23 @@ class PinUnit:
 
 class Fifos:
     def compute(self, cur: ChipView, core_nxt: CoreState, host_ops: list[tuple]) -> FifosState:
+        # EXCEPTION FIFO-02: core pop/push strobe acts in the same cycle as its X
         nxt = FifosState(
-            h2t=[FifoBank(entries=deque(cur.fifos.h2t[t].entries), count_r=0, empty_r=True, full_r=False) for t in range(N_THREADS)],
-            t2h=[FifoBank(entries=deque(cur.fifos.t2h[t].entries), count_r=0, empty_r=True, full_r=False) for t in range(N_THREADS)],
+            h2t=[FifoBank() for _ in range(N_THREADS)],
+            t2h=[FifoBank() for _ in range(N_THREADS)],
         )
-        # Copy queues
         for t in range(N_THREADS):
             nxt.h2t[t].entries = deque(cur.fifos.h2t[t].entries)
             nxt.t2h[t].entries = deque(cur.fifos.t2h[t].entries)
 
-        # Apply core intents and host ops. FIFO-02: push+pop when full keeps occupancy.
+        overflow = False
         for t in range(N_THREADS):
             core_pop = core_nxt.fifo_pull == t
-            core_push = core_nxt.fifo_push if core_nxt.fifo_push and core_nxt.fifo_push[0] == t else None
+            core_push = (
+                core_nxt.fifo_push
+                if core_nxt.fifo_push and core_nxt.fifo_push[0] == t
+                else None
+            )
             host_push = None
             host_pop = False
             for op in host_ops:
@@ -335,10 +357,8 @@ class Fifos:
                 if op[0] == "pull" and op[1] == t:
                     host_pop = True
 
-            # host→thread: host_push + core PULL
             h = nxt.h2t[t].entries
             if host_push and core_pop:
-                # pop then push (or keep occupancy if was full and push would drop — keep)
                 if h:
                     h.popleft()
                 _, _, byte, last, cmd = host_push
@@ -351,8 +371,9 @@ class Fifos:
                     _, _, byte, last, cmd = host_push
                     if len(h) < HOST_FIFO_DEPTH:
                         h.append((byte & 0xFF, bool(last), bool(cmd)))
+                    else:
+                        overflow = True
 
-            # thread→host: core PUSH + host_pull
             q = nxt.t2h[t].entries
             if core_push and host_pop:
                 if q:
@@ -360,9 +381,6 @@ class Fifos:
                 _, tag, data = core_push
                 if len(q) < HOST_FIFO_DEPTH:
                     q.append((tag & 3, data & 0xFF))
-                elif len(q) == HOST_FIFO_DEPTH:
-                    # FIFO-02: was full, pop then push → occupancy unchanged
-                    pass
             else:
                 if host_pop and q:
                     q.popleft()
@@ -371,13 +389,13 @@ class Fifos:
                     if len(q) < HOST_FIFO_DEPTH:
                         q.append((tag & 3, data & 0xFF))
 
-        # Register status (FIFO-03)
         for t in range(N_THREADS):
             for bank in (nxt.h2t[t], nxt.t2h[t]):
                 n = len(bank.entries)
                 bank.count_r = n
                 bank.empty_r = n == 0
                 bank.full_r = n >= HOST_FIFO_DEPTH
+        nxt._overflow = overflow  # type: ignore[attr-defined]
         return nxt
 
 
@@ -388,39 +406,57 @@ class Core:
         nxt.dmem_store = None
         nxt.fifo_pull = None
         nxt.fifo_push = None
-        nxt.map_err_set = [False, False]
+        nxt.x_thread = None
 
-        # Apply MAP losers from previous pin resolve (committed)
+        # ERR.MAP from committed pin conflicts (previous cycle's resolution).
         for t, _lp in cur.pins.map_losers:
             nxt.threads[t].map_err = True
 
-        slot = cur.core.parity  # CON-01: parity == thread id
+        # CORE-12: enable rising → reset architectural state (commits this cycle).
+        for t in range(N_THREADS):
+            if cur.enable_w[t] and not cur.core.enable_r[t]:
+                self._reset_thread(nxt.threads[t], cur.cfg.threads[t].start_pc)
+        nxt.enable_r = [bool(cur.enable_w[0]), bool(cur.enable_w[1])]
+
+        slot = cur.core.parity
         nxt.parity = 1 - cur.core.parity
 
         if not cur.run:
             return nxt
 
-        th = nxt.threads[slot]
-        if th.enable_holdoff:
-            th.enable_holdoff = False
+        # X only if ENABLE was already 1 in the previous cycle (registered).
+        if not cur.core.enable_r[slot]:
             return nxt
-        if not th.enabled or th.waiting:
-            # Empty slot (CON-01). Waiting threads stay waiting until wake (below).
+
+        th = nxt.threads[slot]
+        if th.waiting:
             self._try_wake(cur, nxt, slot)
-            if nxt.threads[slot].waiting or not nxt.threads[slot].enabled:
+            if nxt.threads[slot].waiting:
                 return nxt
             th = nxt.threads[slot]
 
-        # Execute X for `slot`
+        nxt.x_thread = slot
         self._execute(cur, nxt, slot)
         return nxt
+
+    @staticmethod
+    def _reset_thread(th: ThreadState, start_pc: int) -> None:
+        th.pc = start_pc & 0x7F
+        th.regs = [0, 0, 0, 0]
+        th.z = th.c = th.last = th.cmd = False
+        th.evf = 0
+        th.waiting = False
+        th.wait_reason = ""
+        th.miss = th.under = th.overrun = th.arb = False
+        th.map_err = th.cfg_err = th.ill = False
+        th.sig_pending = False
+        th.result_valid = False
+        th.result = 0
 
     def _try_wake(self, cur: ChipView, nxt: CoreState, t: int) -> None:
         th = nxt.threads[t]
         if not th.waiting:
             return
-        # CON-07: FIFO/lane changes visible at first slot after the change.
-        # Registered FIFO status is from committed fifos.
         if th.wait_reason == "fifo_pull":
             if not cur.fifos.h2t[t].empty_r:
                 th.waiting = False
@@ -446,24 +482,23 @@ class Core:
         next_pc = (th.pc + 1) & 0x7F
 
         if d.get("reserved") or not isinstance(op, Op):
-            th.ill = True  # CORE-13
+            th.ill = True
             th.pc = next_pc
             return
 
         if op == Op.SET:
-            credit = cur.lanes[t].credit
-            if d["timed"] and credit < 1:
-                return  # stall CORE-05/06: no side effects
-            req = LaneReq(
+            if d["timed"] and cur.lanes[t].credit < 1:
+                # CORE-06: stall — no side effects; re-execute next slot (X occupied).
+                return
+            if d["timed"]:
+                raise NotImplementedError("timed SET needs real lane")
+            nxt.issued[t] = LaneReq(
                 kind="set",
                 mask=d["mask"],
                 val=d["val"],
                 oe=d["oe"],
-                timed=d["timed"],
+                timed=False,
             )
-            if d["timed"]:
-                raise NotImplementedError("timed SET needs real lane")
-            nxt.issued[t] = req
             th.pc = next_pc
             return
 
@@ -479,7 +514,7 @@ class Core:
             raise NotImplementedError("WAIT needs real lane")
 
         if op == Op.JMP:
-            if self._eval_cond(th, d["cond"]):
+            if self._eval_cond(th, d["cond"], cur, t):
                 th.pc = d["addr"] & 0x7F
             else:
                 th.pc = next_pc
@@ -514,9 +549,7 @@ class Core:
                 else:
                     th.waiting = True
                     th.wait_reason = "fifo_pull"
-                    # PC does not advance (re-execute)
                 return
-            # Pop: record intent; data from committed queue head
             byte, last, cmd = cur.fifos.h2t[t].entries[0]
             th.regs[d["rd"]] = byte
             th.last = last
@@ -546,8 +579,10 @@ class Core:
                 th.c = bool((th.result >> 8) & 1)
                 th.z = th.regs[d["rd"]] == 0
                 th.result_valid = False
+            elif spr == Spr.RXH:
+                raise NotImplementedError("MFS RXH G0-3")
             elif spr == Spr.PC:
-                th.regs[d["rd"]] = th.pc & 0x7F  # CORE-09
+                th.regs[d["rd"]] = th.pc & 0x7F
                 th.z = th.regs[d["rd"]] == 0
             elif spr == Spr.SIG:
                 th.regs[d["rd"]] = 0
@@ -559,13 +594,15 @@ class Core:
                 th.regs[d["rd"]] = th.evf & 0x1F
                 th.z = th.regs[d["rd"]] == 0
             elif spr == Spr.ID:
-                from .isa import ID_V2
-
                 th.regs[d["rd"]] = ID_V2
                 th.z = False
-            else:
+            elif spr in (Spr.TIME_L, Spr.TIME_H, Spr.PER_L, Spr.PER_M, Spr.PER_H, Spr.PHASE_L, Spr.PHASE_H, Spr.ECFG):
+                raise NotImplementedError(f"MFS {Spr(spr).name} G0-3")
+            elif spr == Spr.EVCLR:
                 th.regs[d["rd"]] = 0
                 th.z = True
+            else:
+                raise NotImplementedError(f"MFS spr={spr}")
             th.pc = next_pc
             return
 
@@ -576,8 +613,7 @@ class Core:
                 th.pc = val & 0x7F
                 return
             if spr == Spr.SIG:
-                other = 1 - t
-                nxt.threads[other].sig_pending = True  # ISA-01
+                nxt.threads[1 - t].sig_pending = True
             elif spr == Spr.ERR:
                 if val & (1 << ErrBit.MISS):
                     th.miss = False
@@ -593,6 +629,12 @@ class Core:
                     th.cfg_err = False
                 if val & (1 << ErrBit.ILL):
                     th.ill = False
+            elif spr in (Spr.PER_L, Spr.PER_M, Spr.PER_H, Spr.PHASE_L, Spr.PHASE_H, Spr.ECFG, Spr.EVCLR):
+                raise NotImplementedError(f"MTS {Spr(spr).name} G0-3")
+            elif spr in (Spr.RX, Spr.RXH, Spr.TIME_L, Spr.TIME_H, Spr.EVF, Spr.ID):
+                pass  # read-only
+            else:
+                raise NotImplementedError(f"MTS spr={spr}")
             th.pc = next_pc
             return
 
@@ -606,7 +648,6 @@ class Core:
             th.pc = next_pc
             return
 
-        # Reserved / unknown
         th.ill = True
         th.pc = next_pc
 
@@ -628,7 +669,7 @@ class Core:
             | (int(th.ill) << 6)
         )
 
-    def _eval_cond(self, th: ThreadState, cond: int) -> bool:
+    def _eval_cond(self, th: ThreadState, cond: int, cur: ChipView, t: int) -> bool:
         if cond == JmpCond.AL:
             return True
         if cond == JmpCond.Z:
@@ -652,11 +693,13 @@ class Core:
             return th.last
         if cond == JmpCond.CMD:
             return th.cmd
+        if cond == JmpCond.HE:
+            return bool(cur.fifos.h2t[t].empty_r)
         if cond == JmpCond.ERR:
             return self._err_byte(th) != 0
         if cond == JmpCond.ARB:
             return th.arb
-        return False
+        raise ValueError(f"unhandled JMP condition {cond}")
 
     def _alu(self, th: ThreadState, fn: int, rd: int, rs: int) -> None:
         a, b = th.regs[rd], th.regs[rs]
@@ -716,7 +759,7 @@ class Core:
 
 
 class Chip:
-    """v2 ISS top-level. Public API is part of the G0-2 contract."""
+    """v2 ISS top-level. Public API is part of the G0-2 / ISS-07 contract."""
 
     def __init__(self, image: Image, cfg: Cfg2 | bytes | bytearray):
         if isinstance(cfg, Cfg2):
@@ -729,7 +772,6 @@ class Chip:
         self._lanes_blk = [Lane(0), Lane(1)]
         self._pins_blk = PinUnit()
         self._fifos_blk = Fifos()
-        self._dmem_blk = Dmem()
 
         self.core = CoreState()
         self.lanes = [LaneState(), LaneState()]
@@ -738,18 +780,14 @@ class Chip:
         self.symbols = dict(image.symbols)
 
         self._run = False
-        self._enable = [False, False]
-        self._prev_enable = [False, False]
+        self._enable_w = [False, False]
+        self.linkerr = 0
         self.cycle = 0
         self.trace: list[dict[str, Any]] = []
         self._host_ops: list[tuple] = []
-        self._started = False
 
-        # Apply START_PC from cfg without enabling yet
         for t in range(N_THREADS):
             self.core.threads[t].pc = self._cfg.threads[t].start_pc & 0x7F
-
-    # --- public API ---
 
     @property
     def run(self) -> bool:
@@ -761,41 +799,72 @@ class Chip:
 
     @property
     def enable(self) -> list[bool]:
-        return list(self._enable)
+        return list(self._enable_w)
 
     @enable.setter
     def enable(self, v: list[bool]) -> None:
-        self._enable = [bool(v[0]), bool(v[1]) if len(v) > 1 else False]
+        self._enable_w = [bool(v[0]), bool(v[1]) if len(v) > 1 else False]
 
     @property
     def pad_out(self) -> list[int]:
-        return list(self.pins.pad_out)
+        out, _oe, _ = PinUnit.resolve(
+            run=self._run,
+            enable_r=self.core.enable_r,
+            lanes=self.lanes,
+            cfg=self._cfg,
+        )
+        return out
 
     @property
     def pad_oe(self) -> list[int]:
-        return list(self.pins.pad_oe)
+        _out, oe, _ = PinUnit.resolve(
+            run=self._run,
+            enable_r=self.core.enable_r,
+            lanes=self.lanes,
+            cfg=self._cfg,
+        )
+        return oe
 
     @property
     def dmem(self) -> bytearray:
-        if any(self._enable):
+        if any(self.core.enable_r) or any(self._enable_w):
             raise PermissionError("host DMEM access while a thread is enabled")
         return self._dmem.data
 
-    def host_push(self, t: int, byte: int, last: bool = False, cmd: bool = False) -> bool:
-        """Push into host→thread FIFO. Returns False if full.
+    def visible_lp(self, t: int, lp: int) -> int:
+        """Visible logical-pin level for tests (CON-05 / CON-06)."""
+        cfg = self._cfg.threads[t]
+        phys = cfg.pinmap[lp] & 7
+        filtered = bool(cfg.glitch & (1 << lp))
+        view = ChipView(
+            core=self.core,
+            lanes=self.lanes,
+            pins=self.pins,
+            fifos=self.fifos,
+            imem=self._imem.words,
+            dmem=self._dmem.data,
+            cfg=self._cfg,
+            run=self._run,
+            cycle=self.cycle,
+            pad_in=[1] * N_PINS,
+            enable_w=self._enable_w,
+        )
+        return PinUnit.visible_phys(view, phys, filtered)
 
-        Ops are applied on the next `step()` together with core FIFO intents
-        (FIFO-02 same-cycle push/pop). Between steps, call `step` to commit.
-        """
+    def host_push(self, t: int, byte: int, last: bool = False, cmd: bool = False) -> bool:
+        """Queue one host→thread push for the next step (ISS-07: one per FIFO/cycle)."""
+        for op in self._host_ops:
+            if op[0] == "push" and op[1] == t:
+                raise RuntimeError(f"second host_push to thread {t} in the same cycle")
         full = len(self.fifos.h2t[t].entries) >= HOST_FIFO_DEPTH
         self._host_ops.append(("push", t, byte & 0xFF, last, cmd))
         return not full
 
     def host_pull(self, t: int) -> tuple[int, int] | None:
-        """Pull from thread→host FIFO. Returns current head (tag, data) or None.
-
-        The pop is applied on the next `step()` (may coincide with a core PUSH).
-        """
+        """Queue one thread→host pull for the next step; return current head."""
+        for op in self._host_ops:
+            if op[0] == "pull" and op[1] == t:
+                raise RuntimeError(f"second host_pull from thread {t} in the same cycle")
         if not self.fifos.t2h[t].entries:
             self._host_ops.append(("pull", t))
             return None
@@ -803,26 +872,17 @@ class Chip:
         self._host_ops.append(("pull", t))
         return (tag, data)
 
-    def host_flush(self, pad_in: list[int] | None = None) -> None:
-        """Apply pending host FIFO ops with RUN held (no thread X required)."""
-        was = self._run
-        self._run = False
-        self.step(pad_in if pad_in is not None else [1] * N_PINS)
-        self._run = was
+    def soft_reset(self) -> None:
+        """FIFO-04: soft reset clears all four FIFOs (and registered status)."""
+        for t in range(N_THREADS):
+            self.fifos.h2t[t] = FifoBank()
+            self.fifos.t2h[t] = FifoBank()
+        self._host_ops = []
 
     def step(self, pad_in: list[int]) -> None:
         if len(pad_in) != N_PINS:
             raise ValueError("pad_in must have 8 entries")
         pad_in = [p & 1 for p in pad_in]
-
-        # CORE-12: enable rising is registered this cycle; first X is the first
-        # matching slot *after* that (enable_holdoff).
-        for t in range(N_THREADS):
-            if self._enable[t] and not self._prev_enable[t]:
-                self._on_enable(t)
-                self.core.threads[t].enable_holdoff = True
-            self.core.threads[t].enabled = self._enable[t]
-        self._prev_enable = list(self._enable)
 
         cur = ChipView(
             core=self.core,
@@ -835,98 +895,44 @@ class Chip:
             run=self._run,
             cycle=self.cycle,
             pad_in=pad_in,
+            enable_w=list(self._enable_w),
         )
 
-        slot = self.core.parity
+        parity = self.core.parity
         core_nxt = self._core_blk.compute(cur)
         lane_nxt = [self._lanes_blk[t].compute(cur) for t in range(N_THREADS)]
         pin_nxt = self._pins_blk.compute(cur)
         fifo_nxt = self._fifos_blk.compute(cur, core_nxt, self._host_ops)
+        if getattr(fifo_nxt, "_overflow", False):
+            self.linkerr |= LINKERR_OVERFLOW
 
-        # DMEM store at commit
         if core_nxt.dmem_store is not None:
             addr, val = core_nxt.dmem_store
             self._dmem.data[addr % DMEM_BYTES] = val & 0xFF
 
-        # Apply MAP from pin_nxt into core at commit (same commit, after pin resolve
-        # used committed lanes — losers refer to this cycle's drive conflict).
-        for t, _lp in pin_nxt.map_losers:
-            core_nxt.threads[t].map_err = True
-
-        # Commit
         self.core = core_nxt
         self.lanes = lane_nxt
         self.pins = pin_nxt
         self.fifos = fifo_nxt
         self._host_ops = []
 
-        executed = None
-        if self._run and self.core.threads[slot].enabled:
-            # slot was the parity at start; after compute parity flipped
-            # Re-derive: previous parity was slot
-            if not (
-                # empty if was waiting at start of execute — approximate via trace pc change
-                False
-            ):
-                executed = slot
-        # Better: record from whether issued or pc advanced — use start-of-cycle waiting
-        # Recompute emptiness from cur snapshot:
-        empty = (not cur.run) or (not cur.core.threads[slot].enabled) or cur.core.threads[slot].waiting
-        # But wake can clear waiting mid-compute and then execute — check if X ran:
-        # Heuristic: if waiting cleared and instruction executed, not empty.
-        # Track via comparing issued / fifo intents / pc vs cur
-        ran = False
-        if cur.run and cur.core.threads[slot].enabled:
-            if cur.core.threads[slot].waiting:
-                # may have woken and executed
-                ran = not self.core.threads[slot].waiting or self.core.issued[slot] is not None
-                # If still waiting and pc unchanged and no issue — empty
-                if self.core.threads[slot].waiting and self.core.threads[slot].pc == cur.core.threads[slot].pc:
-                    if self.core.issued[slot] is None and self.core.fifo_pull is None and self.core.fifo_push is None:
-                        ran = False
-            else:
-                ran = True
-        executed = slot if ran else None
-
+        out, oe, _ = PinUnit.resolve(
+            run=self._run,
+            enable_r=self.core.enable_r,
+            lanes=self.lanes,
+            cfg=self._cfg,
+        )
         self.trace.append(
             {
                 "cycle": self.cycle,
                 "pc": [self.core.threads[0].pc, self.core.threads[1].pc],
-                "slot": executed,
-                "parity": slot,
+                "slot": self.core.x_thread,
+                "parity": parity,
                 "accepted": [ln.accepting for ln in self.lanes],
                 "lane_events": [],
-                "pad_out": list(self.pins.pad_out),
-                "pad_oe": list(self.pins.pad_oe),
+                "pad_out": out,
+                "pad_oe": oe,
+                "enable_r": list(self.core.enable_r),
             }
         )
         self.cycle += 1
-
-    def _on_enable(self, t: int) -> None:
-        th = self.core.threads[t]
-        th.pc = self._cfg.threads[t].start_pc & 0x7F
-        th.regs = [0, 0, 0, 0]
-        th.z = th.c = th.last = th.cmd = False
-        th.evf = 0
-        th.waiting = False
-        th.wait_reason = ""
-        th.miss = th.under = th.overrun = th.arb = False
-        th.map_err = th.cfg_err = th.ill = False
-        th.sig_pending = False
-        th.result_valid = False
-        # Lane reset → idle drive (PIN-07)
-        cfg = self._cfg.threads[t]
-        lane = self.lanes[t]
-        for lp in range(N_LOGICAL_PINS):
-            mode = cfg.pinmode[lp]
-            idle = cfg.pinidle[lp] & 1
-            if mode == int(PinMode.PUSHPULL):
-                lane.lp_drive[lp] = idle
-                lane.lp_oe[lp] = 1
-            elif mode == int(PinMode.OPENDRAIN):
-                lane.lp_drive[lp] = idle
-                lane.lp_oe[lp] = 0 if idle else 1
-            else:
-                lane.lp_oe[lp] = 0
-        lane.credit = 3
-        lane.accepting = None

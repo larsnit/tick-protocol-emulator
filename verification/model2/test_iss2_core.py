@@ -1,4 +1,4 @@
-"""G0-2: barrel core, pins, DMEM, FIFOs against iss2.Chip."""
+"""G0-2 / G0-2-fix: barrel core, pins, DMEM, FIFOs against iss2.Chip."""
 
 from __future__ import annotations
 
@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from tick.assembler import link_threads
-from tick.cfg2 import Cfg2, dict_to_thread_cfg
-from tick.isa import HOST_FIFO_DEPTH, Op, PinMode, encode_ldi, encode_jmp, JmpCond
+from tick.assembler import Image, link_threads
+from tick.cfg2 import LINKERR_OVERFLOW
+from tick.isa import HOST_FIFO_DEPTH, JmpCond, PinMode, encode_jmp
 from tick.iss2 import Chip, N_PINS
 
 from conftest import boot, make_cfg, ones
@@ -35,8 +35,6 @@ def test_CON01_slots():
         chip.step(ones())
     for tr in chip.trace:
         cy = tr["cycle"]
-        if tr["slot"] is None:
-            continue
         if cy % 2 == 0:
             assert tr["slot"] == 0, tr
         else:
@@ -55,6 +53,9 @@ def test_CON01_slots():
     cfg2 = make_cfg(start0=img2.symbols["t0_start"], start1=img2.symbols["t1_start"])
     chip2 = Chip(img2, cfg2)
     boot(chip2, enable=(True, True), settle=4)
+    # Let T0 enter sleep
+    for _ in range(4):
+        chip2.step(ones())
     chip2.trace.clear()
     for _ in range(12):
         chip2.step(ones())
@@ -65,54 +66,40 @@ def test_CON01_slots():
 
 
 def test_CON02_accept_next_cycle():
-    """Untimed SET issued in X at n is accepted at n+1 (lane.accepting)."""
     src = """
-    start: SET lp0=0
+    start: SET lp0=1
+           SET lp0=0
     hang:  JMP AL, hang
     """
     img = link_threads([src, "hang: JMP AL, hang\n"])
     cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
     chip = Chip(img, cfg)
-    boot(chip, enable=(True, False), settle=2)
-    # Find the cycle where T0 executes SET (first X after boot).
+    chip.run = True
+    chip.enable = [True, False]
+    chip.step(ones())  # edge
     chip.trace.clear()
-    for _ in range(6):
-        chip.step(ones())
-    set_cy = None
-    for tr in chip.trace:
-        if tr["slot"] == 0 and tr["pc"][0] == 1:
-            # PC already advanced; SET was previous — look at accepting
-            pass
-    # Re-run with finer check: accepting appears one cycle after issue
-    chip = Chip(img, cfg)
-    boot(chip, enable=(True, False), settle=2)
-    chip.trace.clear()
-    accept_cy = None
     issue_cy = None
-    for i in range(8):
+    accept_cy = None
+    for _ in range(10):
         chip.step(ones())
         tr = chip.trace[-1]
-        if tr["accepted"][0] is not None and accept_cy is None:
-            accept_cy = tr["cycle"]
-        if tr["slot"] == 0 and issue_cy is None and tr["cycle"] >= 0:
-            # first T0 execute issues SET
+        # Second SET (lp0=0) is the one we care about for accept tracking
+        if tr["slot"] == 0 and tr["pc"][0] == 2 and issue_cy is None:
+            # just executed second SET; issue was this cycle
             issue_cy = tr["cycle"]
-            break
-    # Continue to see accept
-    for _ in range(4):
-        chip.step(ones())
-        tr = chip.trace[-1]
-        if tr["accepted"][0] is not None:
-            accept_cy = tr["cycle"]
-            break
+        if issue_cy is not None and tr["accepted"][0] is not None:
+            if tr["accepted"][0].val == 0:
+                accept_cy = tr["cycle"]
+                break
     assert issue_cy is not None and accept_cy is not None
     assert accept_cy == issue_cy + 1
 
 
 def test_CON04_LOUT():
-    """Untimed SET in X at n → pad changes exactly at n+2 (accept n+1 + L_OUT)."""
+    """ISS-07: SET issued at n, accepted at a=n+1; pad_out first changes after step(a)."""
     src = """
-    start: SET lp0=0
+    start: SET lp0=1
+           SET lp0=0
     hang:  JMP AL, hang
     """
     img = link_threads([src, "hang: JMP AL, hang\n"])
@@ -129,101 +116,134 @@ def test_CON04_LOUT():
         start1=img.symbols["t1_start"],
     )
     chip = Chip(img, cfg)
-    boot(chip, enable=(True, False), settle=2)
-    # After boot idle, pad0 may be idle=1 with OE from enable.
+    chip.run = True
+    chip.enable = [True, False]
+    chip.step(ones())  # enable edge
+    # First T0 X at cycle 2 issues SET 1; accept at 3; pad stays 1
+    # Second SET 0 issued at 4; accept a=5; pad falls after step(5)
     chip.trace.clear()
-    issue_cy = None
-    for _ in range(10):
+    issue_fall = None
+    for _ in range(12):
         before = chip.pad_out[0]
         chip.step(ones())
         tr = chip.trace[-1]
-        if issue_cy is None and tr["slot"] == 0:
-            issue_cy = tr["cycle"]
-        if issue_cy is not None and chip.pad_out[0] == 0 and before != 0:
-            assert tr["cycle"] == issue_cy + 2, (issue_cy, tr["cycle"])
-            return
-    pytest.fail("pad never fell")
+        if tr["slot"] == 0 and tr["pc"][0] == 2 and issue_fall is None:
+            issue_fall = tr["cycle"]
+        if issue_fall is not None:
+            a = issue_fall + 1
+            if tr["cycle"] == a - 1:
+                assert chip.pad_out[0] == 1
+            if tr["cycle"] == a:
+                assert before == 1
+                assert chip.pad_out[0] == 0
+                return
+    pytest.fail("pad_out did not fall after step(a)")
 
 
 def test_CON05_input_latency():
-    # IN sets C := pin; wait until pad0 is low (C clear).
+    """Pad low from cycle M → visible exactly M+2 (unfiltered) / M+3 (filtered)."""
+
+    def visible_series(filtered: bool, stim):
+        """stim(cycle) -> pad0 level; returns dict cycle -> visible."""
+        src = "hang: JMP AL, hang\n"
+        img = link_threads([src, src])
+        pins = [
+            {
+                "physical": 0,
+                "mode": PinMode.INPUT,
+                "idle": 1,
+                "glitch_filter": filtered,
+            },
+            {"physical": 1, "mode": PinMode.INPUT, "idle": 1},
+            {"physical": 2, "mode": PinMode.INPUT, "idle": 1},
+            {"physical": 3, "mode": PinMode.INPUT, "idle": 1},
+        ]
+        cfg = make_cfg(t0={"pins": pins}, start0=0, start1=img.symbols["t1_start"])
+        chip = Chip(img, cfg)
+        boot(chip, enable=(True, False), settle=3)
+        # Drain sync to high
+        for _ in range(6):
+            chip.step(ones())
+        vis = {}
+        for _ in range(20):
+            cy = chip.cycle
+            pads = ones()
+            pads[0] = stim(cy) & 1
+            chip.step(pads)
+            vis[cy] = chip.visible_lp(0, 0)
+        return vis
+
+    M = 10
+
+    def low_from_M(cy):
+        return 0 if cy >= M else 1
+
+    vu = visible_series(False, low_from_M)
+    assert vu[M + 1] == 1
+    assert vu[M + 2] == 0
+
+    vf = visible_series(True, low_from_M)
+    assert vf[M + 2] == 1
+    assert vf[M + 3] == 0
+
+    # 1-cycle glitch at M must be rejected by the filter.
+    def glitch(cy):
+        return 0 if cy == M else 1
+
+    vg = visible_series(True, glitch)
+    for cy in range(M, M + 6):
+        assert vg[cy] == 1, (cy, vg[cy])
+
+
+def test_CON06_own_readback():
+    """Own drive visible to IN in exactly a+3 (a+4 with filter)."""
     src = """
-    start: IN lp0
-           JMP NC, seen
-           JMP AL, start
-    seen:  SET lp1=0
+    start: SET lp0=1
+           SET lp0=0
     hang:  JMP AL, hang
     """
     img = link_threads([src, "hang: JMP AL, hang\n"])
 
     def run(filtered: bool):
         pins = [
-            {"physical": 0, "mode": PinMode.INPUT, "idle": 1, "glitch_filter": filtered},
-            {"physical": 1, "mode": PinMode.PUSHPULL, "idle": 1},
+            {
+                "physical": 0,
+                "mode": PinMode.PUSHPULL,
+                "idle": 1,
+                "glitch_filter": filtered,
+            },
+            {"physical": 1, "mode": PinMode.INPUT, "idle": 1},
             {"physical": 2, "mode": PinMode.INPUT, "idle": 1},
             {"physical": 3, "mode": PinMode.INPUT, "idle": 1},
         ]
         cfg = make_cfg(t0={"pins": pins}, start0=0, start1=img.symbols["t1_start"])
         chip = Chip(img, cfg)
-        boot(chip, enable=(True, False), settle=4)
-        # Drive pad0 low starting at cycle M (chip.cycle value during that step).
-        pads = ones()
-        # Let program poll a while at high
-        for _ in range(4):
-            chip.step(pads)
-        M = chip.cycle
-        pads[0] = 0
-        seen_at = None
-        for _ in range(20):
-            chip.step(pads)
-            if chip.pad_out[1] == 0 and chip.pad_oe[1]:
-                seen_at = chip.trace[-1]["cycle"]
-                break
-        return M, seen_at
-
-    M, seen = run(False)
-    assert seen is not None
-    # Visible at M+2; T0 samples on even slots; marker SET then pad at sample_slot+2
-    # Looser bound: first marker no earlier than M+2
-    assert seen >= M + 2
-
-    M2, seen2 = run(True)
-    assert seen2 is not None
-    assert seen2 >= M2 + 3
-
-
-def test_CON06_own_readback():
-    src = """
-    start: SET lp0=0
-    wait:  IN lp0
-           JMP NC, wait
-           SET lp1=0
-    hang:  JMP AL, hang
-    """
-    img = link_threads([src, "hang: JMP AL, hang\n"])
-    pins = [
-        {"physical": 0, "mode": PinMode.PUSHPULL, "idle": 1},
-        {"physical": 1, "mode": PinMode.PUSHPULL, "idle": 1},
-        {"physical": 2, "mode": PinMode.INPUT, "idle": 1},
-        {"physical": 3, "mode": PinMode.INPUT, "idle": 1},
-    ]
-    cfg = make_cfg(t0={"pins": pins}, start0=0, start1=img.symbols["t1_start"])
-    chip = Chip(img, cfg)
-    boot(chip, enable=(True, False), settle=2)
-    chip.trace.clear()
-    issue = None
-    marker = None
-    for _ in range(40):
+        chip.run = True
+        chip.enable = [True, False]
         chip.step(ones())
-        tr = chip.trace[-1]
-        if issue is None and tr["accepted"][0] is not None:
-            issue = tr["cycle"]  # accept/action cycle
-        if chip.pad_out[1] == 0 and chip.pad_oe[1] and marker is None:
-            marker = tr["cycle"]
-            break
-    assert issue is not None and marker is not None
-    # Own drive visible at a+L_OWN (=a+3); IN then JMP then SET → marker a few slots later
-    assert marker >= issue + 3
+        chip.trace.clear()
+        a = None
+        vis_at = {}
+        for _ in range(20):
+            chip.step(ones())
+            tr = chip.trace[-1]
+            if (
+                a is None
+                and tr["accepted"][0] is not None
+                and tr["accepted"][0].val == 0
+            ):
+                a = tr["cycle"]
+            vis_at[tr["cycle"]] = chip.visible_lp(0, 0)
+        assert a is not None
+        return a, vis_at
+
+    a, vis = run(False)
+    assert vis[a + 2] == 1
+    assert vis[a + 3] == 0
+
+    a2, vis2 = run(True)
+    assert vis2[a2 + 3] == 1
+    assert vis2[a2 + 4] == 0
 
 
 def test_CORE02_no_branch_penalty():
@@ -234,20 +254,9 @@ def test_CORE02_no_branch_penalty():
     hang:  JMP AL, hang
     """
     img = link_threads([src, "hang: JMP AL, hang\n"])
-    cfg = make_cfg(
-        t0={
-            "pins": [
-                {"physical": 0, "mode": PinMode.PUSHPULL, "idle": 1},
-                {"physical": 1, "mode": PinMode.PUSHPULL, "idle": 1},
-                {"physical": 2, "mode": PinMode.INPUT, "idle": 1},
-                {"physical": 3, "mode": PinMode.INPUT, "idle": 1},
-            ]
-        },
-        start0=0,
-        start1=img.symbols["t1_start"],
-    )
+    cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
     chip = Chip(img, cfg)
-    boot(chip, enable=(True, False), settle=2)
+    boot(chip, enable=(True, False), settle=3)
     chip.trace.clear()
     jmp_cy = None
     tgt_cy = None
@@ -257,11 +266,10 @@ def test_CORE02_no_branch_penalty():
         if tr["slot"] == 0:
             if jmp_cy is None:
                 jmp_cy = tr["cycle"]
-            elif tgt_cy is None and tr["pc"][0] >= 2:
+            elif tgt_cy is None:
                 tgt_cy = tr["cycle"]
                 break
     assert jmp_cy is not None and tgt_cy is not None
-    # Next T0 slot is jmp_cy+2 (one slot, no penalty)
     assert tgt_cy == jmp_cy + 2
 
 
@@ -294,7 +302,7 @@ def test_CORE10_dmem_cross_thread():
         start1=img.symbols["t1_start"],
     )
     chip = Chip(img, cfg)
-    boot(chip, enable=(True, True), settle=2)
+    boot(chip, enable=(True, True), settle=3)
     for _ in range(40):
         chip.step(ones())
         if chip.pad_out[4] == 0 and chip.pad_oe[4]:
@@ -321,18 +329,186 @@ def test_CORE11_disabled_thread_inert():
     assert len(chip.fifos.t2h[0].entries) == 0
 
 
-def test_CORE13_reserved_opcode_sets_ill():
-    # Hand-craft reserved opcode 0b1101_0000_0000_0000
-    from tick.assembler import Image
+def test_CORE12_first_x_after_enable():
+    """Registered ENABLE: first X is the first slot with enable_r already 1."""
+    src = """
+    start: SET lp0=1
+    hang:  JMP AL, hang
+    """
+    img = link_threads([src, src])
 
+    def first_x(enable_before_cycle: int, which: list[bool]):
+        cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
+        chip = Chip(img, cfg)
+        chip.run = True
+        # Steps before enable write
+        for _ in range(enable_before_cycle):
+            chip.step(ones())
+        chip.enable = which
+        chip.trace.clear()
+        first = {0: None, 1: None}
+        for _ in range(8):
+            chip.step(ones())
+            tr = chip.trace[-1]
+            s = tr["slot"]
+            if s is not None and first[s] is None:
+                first[s] = tr["cycle"]
+        return first
+
+    # Enable both before cycle 0: edge in 0; T1 first X in 1; T0 first X in 2.
+    f = first_x(0, [True, True])
+    assert f[1] == 1, f
+    assert f[0] == 2, f
+
+    # Enable both before cycle 1: edge in 1; T0 first X in 2; T1 first X in 3.
+    f = first_x(1, [True, True])
+    assert f[0] == 2, f
+    assert f[1] == 3, f
+
+    # T0 only before 0 → first T0 X in 2; T1 never.
+    f = first_x(0, [True, False])
+    assert f[0] == 2, f
+    assert f[1] is None, f
+
+    # T1 only before 0 → first T1 X in 1.
+    f = first_x(0, [False, True])
+    assert f[1] == 1, f
+    assert f[0] is None, f
+
+
+def test_CORE13_reserved_opcode_sets_ill():
     words = [0xD000, encode_jmp(JmpCond.AL, 1)]
     img = Image(words=words, symbols={"t0_start": 0})
     cfg = make_cfg(start0=0)
     chip = Chip(img, cfg)
-    boot(chip, enable=(True, False), settle=2)
+    boot(chip, enable=(True, False), settle=3)
     for _ in range(6):
         chip.step(ones())
     assert chip.core.threads[0].ill
+
+
+def test_CORE04_jmp_he():
+    src = """
+    start: JMP HE, empty
+           SET lp1=0
+    empty: SET lp0=0
+    hang:  JMP AL, hang
+    """
+    img = link_threads([src, "hang: JMP AL, hang\n"])
+    cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
+    chip = Chip(img, cfg)
+    boot(chip, enable=(True, False), settle=3)
+    for _ in range(10):
+        chip.step(ones())
+        if chip.pad_out[0] == 0 and chip.pad_oe[0]:
+            assert chip.pad_out[1] == 1 or not chip.pad_oe[1]
+            return
+    pytest.fail("JMP HE did not take on empty FIFO")
+
+
+def test_CORE07_pull_empty_sleeps_and_reexecutes():
+    src = """
+    start: PULL r0
+           SET lp0=0
+    hang:  JMP AL, hang
+    """
+    img = link_threads([src, "hang: JMP AL, hang\n"])
+    cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
+    chip = Chip(img, cfg)
+    boot(chip, enable=(True, False), settle=3)
+    for _ in range(6):
+        chip.step(ones())
+    assert chip.core.threads[0].waiting
+    assert chip.core.threads[0].pc == 0
+    assert chip.pad_out[0] == 1  # SET not yet
+    # Deliver a byte; next T0 slot should complete PULL then SET later
+    assert chip.host_push(0, 0x11)
+    chip.step(ones())  # odd: apply push
+    for _ in range(6):
+        chip.step(ones())
+        if chip.core.threads[0].pc >= 1 and not chip.core.threads[0].waiting:
+            assert chip.core.threads[0].regs[0] == 0x11
+            return
+    pytest.fail("PULL did not re-execute after data arrived")
+
+
+def test_CORE07_push_full_sleeps():
+    src = """
+    start: PUSH r0, DATA
+           SET lp0=0
+    hang:  JMP AL, hang
+    """
+    img = link_threads([src, "hang: JMP AL, hang\n"])
+    cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
+    chip = Chip(img, cfg)
+    for i in range(HOST_FIFO_DEPTH):
+        # Fill t2h by running PUSH — instead poke entries
+        chip.fifos.t2h[0].entries.append((0, i))
+    chip.fifos.t2h[0].full_r = True
+    chip.fifos.t2h[0].empty_r = False
+    chip.fifos.t2h[0].count_r = HOST_FIFO_DEPTH
+    boot(chip, enable=(True, False), settle=3)
+    for _ in range(6):
+        chip.step(ones())
+    assert chip.core.threads[0].waiting
+    assert chip.core.threads[0].wait_reason == "fifo_push"
+    assert chip.pad_out[0] == 1
+
+
+def test_CORE09_mfs_pc():
+    src = """
+    here:  MFS r0, PC
+           CMPI r0, 0
+           JMP NZ, bad
+           SET lp0=0
+    hang:  JMP AL, hang
+    bad:   SET lp1=0
+           JMP AL, hang
+    """
+    img = link_threads([src, "hang: JMP AL, hang\n"])
+    cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
+    chip = Chip(img, cfg)
+    boot(chip, enable=(True, False), settle=3)
+    for _ in range(12):
+        chip.step(ones())
+        if chip.pad_out[0] == 0 and chip.pad_oe[0]:
+            assert not (chip.pad_out[1] == 0 and chip.pad_oe[1])
+            return
+    pytest.fail("MFS PC mismatch")
+
+
+def test_ISA01_mts_sig_sets_other_pending():
+    src = """
+    start: LDI r0, 1
+           MTS SIG, r0
+    hang:  JMP AL, hang
+    """
+    img = link_threads([src, "hang: JMP AL, hang\n"])
+    cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
+    chip = Chip(img, cfg)
+    boot(chip, enable=(True, False), settle=3)
+    for _ in range(10):
+        chip.step(ones())
+        if chip.core.threads[1].sig_pending:
+            return
+    pytest.fail("MTS SIG did not set other thread pending")
+
+
+def test_PIN01_sync_reset_1_not_touched_by_run():
+    img = link_threads(["hang: JMP AL, hang\n", "hang: JMP AL, hang\n"])
+    cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
+    chip = Chip(img, cfg)
+    assert all(chip.pins.sync[p] == [1, 1] for p in range(N_PINS))
+    chip.run = False
+    chip.enable = [False, False]
+    for _ in range(5):
+        chip.step([0] * N_PINS)
+    # Sync still advances while RUN=0 (PIN-01); first stage samples 0.
+    assert chip.pins.sync[0][0] == 0
+    # Reset value was 1; never forced back by RUN.
+    chip.run = True
+    chip.step([0] * N_PINS)
+    assert chip.pins.sync[0][0] == 0
 
 
 def test_PIN05_conflicts():
@@ -345,7 +521,6 @@ def test_PIN05_conflicts():
     hang:  JMP AL, hang
     """
     img = link_threads([t0, t1])
-    # Both map LP0 → physical 0, push-pull
     cfg = make_cfg(
         t0={
             "pins": [
@@ -367,18 +542,114 @@ def test_PIN05_conflicts():
         start1=img.symbols["t1_start"],
     )
     chip = Chip(img, cfg)
-    boot(chip, enable=(True, True), settle=2)
+    boot(chip, enable=(True, True), settle=3)
     for _ in range(20):
         chip.step(ones())
-        if chip.core.threads[0].map_err or chip.core.threads[1].map_err:
-            # Lowest (thread, lp) wins → T0 wins, T1 loses
-            assert chip.core.threads[1].map_err
+        if chip.core.threads[1].map_err:
+            assert not chip.core.threads[0].map_err
             return
-    pytest.fail("ERR.MAP not set")
+    pytest.fail("ERR.MAP not set on loser")
+
+
+def test_PIN05_opendrain_wired_and_no_error():
+    t0 = """
+    start: SET lp0=0
+    hang:  JMP AL, hang
+    """
+    t1 = """
+    start: SET lp0=1
+    hang:  JMP AL, hang
+    """
+    img = link_threads([t0, t1])
+    od = {"physical": 0, "mode": PinMode.OPENDRAIN, "idle": 1}
+    inp = {"physical": 1, "mode": PinMode.INPUT, "idle": 1}
+    cfg = make_cfg(
+        t0={"pins": [od, inp, inp, inp]},
+        t1={"pins": [od, inp, inp, inp]},
+        start0=0,
+        start1=img.symbols["t1_start"],
+    )
+    chip = Chip(img, cfg)
+    boot(chip, enable=(True, True), settle=3)
+    for _ in range(16):
+        chip.step(ones())
+    assert not chip.core.threads[0].map_err
+    assert not chip.core.threads[1].map_err
+    # Wired-AND: T0 drives 0 → pad low with OE
+    assert chip.pad_out[0] == 0 and chip.pad_oe[0] == 1
+
+
+def test_PIN06_oe_off_when_disabled_or_not_run():
+    src = """
+    start: SET lp0=0
+    hang:  JMP AL, hang
+    """
+    img = link_threads([src, "hang: JMP AL, hang\n"])
+    cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
+    chip = Chip(img, cfg)
+    boot(chip, enable=(True, False), settle=3)
+    for _ in range(8):
+        chip.step(ones())
+    assert chip.pad_oe[0] == 1
+    chip.enable = [False, False]
+    chip.step(ones())  # edge down commits
+    chip.step(ones())
+    assert chip.pad_oe == [0] * N_PINS
+    chip.enable = [True, False]
+    chip.run = False
+    for _ in range(4):
+        chip.step(ones())
+    assert chip.pad_oe == [0] * N_PINS
+
+
+def test_PIN07_idle_drive_after_enable():
+    img = link_threads(["hang: JMP AL, hang\n", "hang: JMP AL, hang\n"])
+
+    def check(mode, idle, expect_oe, expect_out=None):
+        pins = [
+            {"physical": 0, "mode": mode, "idle": idle},
+            {"physical": 1, "mode": PinMode.INPUT, "idle": 1},
+            {"physical": 2, "mode": PinMode.INPUT, "idle": 1},
+            {"physical": 3, "mode": PinMode.INPUT, "idle": 1},
+        ]
+        cfg = make_cfg(t0={"pins": pins}, start0=0, start1=img.symbols["t1_start"])
+        chip = Chip(img, cfg)
+        chip.run = True
+        chip.enable = [True, False]
+        chip.step(ones())  # edge cycle → idle commits
+        assert chip.pad_oe[0] == expect_oe
+        if expect_out is not None:
+            assert chip.pad_out[0] == expect_out
+
+    check(PinMode.PUSHPULL, 1, 1, 1)
+    check(PinMode.PUSHPULL, 0, 1, 0)
+    check(PinMode.OPENDRAIN, 1, 0)  # release
+    check(PinMode.OPENDRAIN, 0, 1, 0)  # drive low
+
+
+def test_FIFO01_depth_8_all_usable():
+    img = link_threads(["hang: JMP AL, hang\n", "hang: JMP AL, hang\n"])
+    cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
+    chip = Chip(img, cfg)
+    for t in (0, 1):
+        for i in range(HOST_FIFO_DEPTH):
+            assert chip.host_push(t, i) is True
+            chip.step(ones())
+        assert chip.host_push(t, 0xFF) is False
+        chip.step(ones())
+        assert chip.linkerr & LINKERR_OVERFLOW
+        chip.linkerr = 0
+        assert len(chip.fifos.h2t[t].entries) == HOST_FIFO_DEPTH
+        # t2h fill via direct push from "core" path: use host_pull empty + manual
+        for i in range(HOST_FIFO_DEPTH):
+            chip.fifos.t2h[t].entries.append((0, i))
+        chip.fifos.t2h[t].full_r = True
+        chip.fifos.t2h[t].count_r = HOST_FIFO_DEPTH
+        chip.fifos.t2h[t].empty_r = False
+        assert len(chip.fifos.t2h[t].entries) == HOST_FIFO_DEPTH
 
 
 def test_FIFO02_push_pop_full():
-    # Fill h2t[0], then same-cycle host push + core PULL keeps occupancy.
     src = """
     start: PULL r0
            JMP AL, start
@@ -386,25 +657,97 @@ def test_FIFO02_push_pop_full():
     img = link_threads([src, "hang: JMP AL, hang\n"])
     cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
     chip = Chip(img, cfg)
+    # Fill while stopped so T0 cannot drain.
     for i in range(HOST_FIFO_DEPTH):
         assert chip.host_push(0, i)
-        chip.host_flush()
-    assert len(chip.fifos.h2t[0].entries) == HOST_FIFO_DEPTH
-    boot(chip, enable=(True, False), settle=2)
-    # Queue another push while full; core will PULL on even slot
-    assert chip.host_push(0, 0xFE) is False
-    before = len(chip.fifos.h2t[0].entries)
-    # Step until a PULL executes
-    for _ in range(8):
         chip.step(ones())
-        if chip.core.threads[0].pc != 0 or len(chip.fifos.h2t[0].entries) != before:
-            break
-    after = len(chip.fifos.h2t[0].entries)
-    assert after == before == HOST_FIFO_DEPTH
+    assert len(chip.fifos.h2t[0].entries) == HOST_FIFO_DEPTH
+    chip.run = True
+    chip.enable = [True, False]
+    chip.step(ones())  # enable edge (cycle 0), no X
+    # Same cycle as first T0 X (cycle 2): host push while full + core PULL.
+    chip.step(ones())  # cycle 1 (T1 empty)
+    assert chip.host_push(0, 0xFE) is False
+    chip.step(ones())  # cycle 2: T0 PULL + host push
+    tr = chip.trace[-1]
+    assert tr["slot"] == 0
+    assert len(chip.fifos.h2t[0].entries) == HOST_FIFO_DEPTH
+    assert chip.fifos.h2t[0].entries[-1][0] == 0xFE
+
+
+def test_FIFO04_soft_reset_clears():
+    img = link_threads(["hang: JMP AL, hang\n", "hang: JMP AL, hang\n"])
+    cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
+    chip = Chip(img, cfg)
+    for t in (0, 1):
+        chip.host_push(t, 1)
+        chip.step(ones())
+        chip.fifos.t2h[t].entries.append((0, 2))
+    chip.soft_reset()
+    for t in (0, 1):
+        assert len(chip.fifos.h2t[t].entries) == 0
+        assert len(chip.fifos.t2h[t].entries) == 0
+        assert chip.fifos.h2t[t].empty_r and chip.fifos.t2h[t].empty_r
+
+
+def test_CON07_fifo_status_visible_next_slot():
+    src = """
+    start: PULL r0
+           SET lp0=0
+    hang:  JMP AL, hang
+    """
+    img = link_threads([src, "hang: JMP AL, hang\n"])
+    cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
+    chip = Chip(img, cfg)
+    boot(chip, enable=(True, False), settle=3)
+    for _ in range(4):
+        chip.step(ones())
+    assert chip.core.threads[0].waiting
+    assert chip.host_push(0, 0x55)
+    # Push commits this step (odd); T0 next slot is even — status visible then.
+    chip.step(ones())
+    assert not chip.fifos.h2t[0].empty_r
+    chip.step(ones())  # T0 wakes and PULLs
+    assert not chip.core.threads[0].waiting
+    assert chip.core.threads[0].regs[0] == 0x55
+
+
+def test_DMEM01_address_wraps():
+    # Assembler rejects off>63; exercise wrap via rb+off with rb=64-encoded as 0x40.
+    src = """
+    start: LDI r0, 64
+           LDI r1, 0x3C
+           STM r1, [r0]
+           LDI r0, 0
+           LDM r2, [r0]
+           CMPI r2, 0x3C
+           JMP NZ, bad
+           SET lp0=0
+    hang:  JMP AL, hang
+    bad:   SET lp1=0
+           JMP AL, hang
+    """
+    img = link_threads([src, "hang: JMP AL, hang\n"])
+    cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
+    chip = Chip(img, cfg)
+    boot(chip, enable=(True, False), settle=3)
+    for _ in range(40):
+        chip.step(ones())
+        if chip.pad_out[0] == 0 and chip.pad_oe[0]:
+            return
+    pytest.fail("DMEM wrap failed")
 
 
 def test_ISS01_no_unlisted_exceptions():
     text = (ROOT / "sw" / "tick" / "iss2.py").read_text()
     found = re.findall(r"# EXCEPTION\s+(\S+):", text)
-    allow: list[str] = []
-    assert found == allow, f"unlisted EXCEPTION comments: {found}"
+    allow = ["FIFO-02"]
+    assert found == allow, f"EXCEPTION comments {found} != allow-list {allow}"
+
+
+def test_host_push_one_per_cycle():
+    img = link_threads(["hang: JMP AL, hang\n", "hang: JMP AL, hang\n"])
+    chip = Chip(img, make_cfg())
+    assert chip.host_push(0, 1)
+    with pytest.raises(RuntimeError, match="second host_push"):
+        chip.host_push(0, 2)

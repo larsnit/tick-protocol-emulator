@@ -9,8 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sw"))
 sys.path.insert(0, str(ROOT))
 
-from tick.assembler import link_threads
-from tick.cfg2 import Cfg2, ThreadCfg, dict_to_thread_cfg
+from tick.cfg2 import Cfg2, dict_to_thread_cfg
 from tick.isa import PinMode
 from tick.iss2 import Chip, N_PINS
 
@@ -51,7 +50,8 @@ def make_cfg(
     return cfg
 
 
-def boot(chip: Chip, enable=(True, True), settle: int = 2) -> None:
+def boot(chip: Chip, enable=(True, True), settle: int = 3) -> None:
+    """Enable + RUN; settle past the enable-registration cycle (CORE-12)."""
     chip.enable = list(enable)
     chip.run = True
     for _ in range(settle):

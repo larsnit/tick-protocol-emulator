@@ -16,7 +16,7 @@ jobs:
         run: pip install -e .
 
       - name: Run ISS / model tests
-        run: pytest verification/model -q
+        run: pytest verification/model verification/model2 -q
 
   rtl:
     runs-on: ubuntu-24.04

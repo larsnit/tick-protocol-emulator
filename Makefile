@@ -51,7 +51,7 @@ lint:
 		$(SRC_SV)
 
 test-model:
-	cd $(REPO) && $(PYTHON) -m pytest verification/model -q
+	cd $(REPO) && $(PYTHON) -m pytest verification/model verification/model2 -q
 
 test-rtl:
 	cd $(REPO)/verification/rtl && PATH="$(REPO)/.venv/bin:$$PATH" $(MAKE)
