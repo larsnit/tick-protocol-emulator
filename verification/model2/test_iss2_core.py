@@ -854,10 +854,22 @@ def test_DMEM01_address_wraps():
 
 
 def test_ISS01_no_unlisted_exceptions():
-    text = (ROOT / "sw" / "tick" / "iss2.py").read_text()
-    found = re.findall(r"# EXCEPTION\s+(\S+):", text)
-    allow = ["FIFO-02"]
-    assert found == allow, f"EXCEPTION comments {found} != allow-list {allow}"
+    # ISS-01: every same-cycle dependency is a reviewed exception, one allow-list
+    # entry (with its requirement ID) per `# EXCEPTION <ID>:` comment.
+    found = []
+    for name in ("iss2.py", "lane2.py"):
+        text = (ROOT / "sw" / "tick" / name).read_text()
+        found += re.findall(r"# EXCEPTION\s+(\S+):", text)
+    allow = [
+        "FIFO-02",  # iss2: core FIFO strobes act in the same cycle as X
+        "CON-10",  # lane2 Events: re-arm acts in the cycle the event is visible
+        "ENG-05",  # lane2 Queue->Engine: CPHA=0 first bit when the job becomes active
+        "Q-09",  # lane2 Events->Queue: event visible with the tick adds its EVF bit
+        "Q-05",  # lane2 Queue: next entry accepted in the completing cycle is active
+        "Q-08",  # lane2 Queue: CPHA=0 dry point decided after accept in the same cycle
+        "Q-17",  # lane2 Lane: stretch ends in the cycle a new entry becomes active
+    ]
+    assert sorted(found) == sorted(allow), f"EXCEPTION comments {found} != allow-list {allow}"
 
 
 def test_host_push_one_per_cycle():

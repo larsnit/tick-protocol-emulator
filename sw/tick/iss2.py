@@ -1,4 +1,4 @@
-"""Tick v2 ISS skeleton: next-state/commit blocks (ISS-01). Lane filled in G0-3."""
+"""Tick v2 ISS: next-state/commit blocks (ISS-01). Lane lives in lane2.py (G0-3)."""
 
 from __future__ import annotations
 
@@ -23,8 +23,11 @@ from .isa import (
     Op,
     PinMode,
     Spr,
+    WaitTc,
+    XferMode,
     decode,
 )
+from .lane2 import Lane, LaneReq, LaneState, TICK_BIT
 
 N_PINS = 8
 
@@ -32,23 +35,6 @@ N_PINS = 8
 # ---------------------------------------------------------------------------
 # Requests / shared types
 # ---------------------------------------------------------------------------
-
-
-@dataclass
-class LaneReq:
-    kind: str
-    mask: int = 0
-    val: int = 0
-    oe: bool = False
-    lp: int = 0
-    timed: bool = False
-    wait_mask: int = 0
-    wait_tc: int = 0
-    wait_q: bool = False
-    rs: int = 0
-    n: int = 0
-    mode: int = 0
-    data: int = 0
 
 
 @dataclass
@@ -62,6 +48,7 @@ class ThreadState:
     evf: int = 0
     waiting: bool = False
     wait_reason: str = ""  # fifo_pull | fifo_push | mfs_rx | lane
+    lane_wait: str = ""  # in | wait: what the lane wake delivers
     miss: bool = False
     under: bool = False
     overrun: bool = False
@@ -90,17 +77,8 @@ class CoreState:
     fifo_push: Optional[tuple[int, int, int]] = None
     # Which thread executed X this cycle (None = empty slot).
     x_thread: Optional[int] = None
-
-
-@dataclass
-class LaneState:
-    credit: int = 3
-    accepting: Optional[LaneReq] = None
-    lp_drive: list[int] = field(default_factory=lambda: [1] * N_LOGICAL_PINS)
-    lp_oe: list[int] = field(default_factory=lambda: [0] * N_LOGICAL_PINS)
-    complete: bool = False
-    # Rising enable seen this cycle (for idle drive / cancel).
-    enable_rise: bool = False
+    # MTS PER/PHASE/ECFG: (thread, spr, value) applied to Cfg2 at commit (CFG-05).
+    cfg_write: Optional[tuple[int, int, int]] = None
 
 
 @dataclass
@@ -160,70 +138,6 @@ class Imem:
 class Dmem:
     def __init__(self):
         self.data = bytearray(DMEM_BYTES)
-
-
-class Lane:
-    """Lane stub (G0-3 replaces). Untimed SET only; credit = 3."""
-
-    def __init__(self, tid: int):
-        self.tid = tid
-
-    def compute(self, cur: ChipView) -> LaneState:
-        st = deepcopy(cur.lanes[self.tid])
-        st.accepting = None
-        st.complete = False
-        st.enable_rise = False
-        th_cfg = cur.cfg.threads[self.tid]
-        en_r = cur.core.enable_r[self.tid]
-        en_w = cur.enable_w[self.tid]
-
-        if en_w and not en_r:
-            # CORE-12: lane reset + idle drive on enable rising (commits this cycle).
-            st.enable_rise = True
-            st.credit = 3
-            st.accepting = None
-            for lp in range(N_LOGICAL_PINS):
-                mode = th_cfg.pinmode[lp]
-                idle = th_cfg.pinidle[lp] & 1
-                if mode == int(PinMode.PUSHPULL):
-                    st.lp_drive[lp] = idle
-                    st.lp_oe[lp] = 1
-                elif mode == int(PinMode.OPENDRAIN):
-                    st.lp_drive[lp] = idle
-                    st.lp_oe[lp] = 0 if idle else 1
-                else:
-                    st.lp_oe[lp] = 0
-            return st
-
-        if not en_r or not cur.run:
-            # PIN-06: disabled / RUN=0 → OE off (drive state retained).
-            st.lp_oe = [0] * N_LOGICAL_PINS
-            return st
-
-        req = cur.core.issued[self.tid]
-        if req is None:
-            st.credit = 3
-            return st
-
-        if req.kind == "set" and not req.timed:
-            st.accepting = req
-            for i in range(N_LOGICAL_PINS):
-                if not (req.mask & (1 << i)):
-                    continue
-                mode = th_cfg.pinmode[i]
-                # PIN-04: INPUT-mode logical pins never drive.
-                if mode == int(PinMode.INPUT):
-                    continue
-                bit = 1 if (req.val & (1 << i)) else 0
-                if req.oe:
-                    st.lp_oe[i] = bit
-                else:
-                    st.lp_drive[i] = bit
-                    st.lp_oe[i] = 1
-            st.credit = 3
-            return st
-
-        raise NotImplementedError(f"Lane stub: unsupported request {req.kind!r} timed={req.timed}")
 
 
 class PinUnit:
@@ -316,6 +230,15 @@ class PinUnit:
             return 1 if (a + b + c) >= 2 else 0
         return cur.pins.sync[phys][1]
 
+    @staticmethod
+    def visible_next_phys(cur: ChipView, phys: int, filtered: bool) -> int:
+        """Visible level of the *next* cycle, from committed state (mirrors compute)."""
+        if filtered:
+            h0, h1, _h2 = cur.pins.filt[phys]
+            s0 = cur.pins.sync[phys][0]
+            return 1 if (s0 + h0 + h1) >= 2 else 0
+        return cur.pins.sync[phys][0]
+
 
 class Fifos:
     def compute(self, cur: ChipView, core_nxt: CoreState, host_ops: list[tuple]) -> FifosState:
@@ -394,6 +317,7 @@ class Core:
         nxt.fifo_pull = None
         nxt.fifo_push = None
         nxt.x_thread = None
+        nxt.cfg_write = None
 
         # ERR.MAP from committed pin conflicts (previous cycle's resolution).
         for t, _lp in cur.pins.map_losers:
@@ -409,6 +333,22 @@ class Core:
         nxt.parity = 1 - cur.core.parity
 
         if not cur.run:
+            return nxt
+
+        # CORE-08: registered trap request from the thread's own lane. Redirect in
+        # the first cycle it is visible (any parity); an X in that cycle is squashed.
+        squash = False
+        for t in range(N_THREADS):
+            ln = cur.lanes[t]
+            if ln.trap_req and cur.core.enable_r[t]:
+                tt = nxt.threads[t]
+                tt.pc = ln.trap_vec & 0x7F
+                tt.waiting = False
+                tt.wait_reason = ""
+                tt.lane_wait = ""
+                if t == slot:
+                    squash = True
+        if squash:
             return nxt
 
         # X only if ENABLE was already 1 in the previous cycle (registered).
@@ -434,6 +374,7 @@ class Core:
         th.evf = 0
         th.waiting = False
         th.wait_reason = ""
+        th.lane_wait = ""
         th.miss = th.under = th.overrun = th.arb = False
         th.map_err = th.cfg_err = th.ill = False
         th.sig_pending = False
@@ -453,13 +394,20 @@ class Core:
                 th.waiting = False
                 th.wait_reason = ""
         elif th.wait_reason == "mfs_rx":
-            if th.result_valid:
+            if cur.lanes[t].result_valid:
                 th.waiting = False
                 th.wait_reason = ""
         elif th.wait_reason == "lane":
-            if cur.lanes[t].complete:
+            ln = cur.lanes[t]
+            if ln.wake:  # registered level (CON-07): visible from the first slot after
+                if th.lane_wait == "in":
+                    th.c = bool(ln.int_bit)
+                    th.z = not th.c
+                else:
+                    th.evf = ln.evf & 0x1F
                 th.waiting = False
                 th.wait_reason = ""
+                th.lane_wait = ""
 
     def _execute(self, cur: ChipView, nxt: CoreState, t: int) -> None:
         th = nxt.threads[t]
@@ -475,30 +423,52 @@ class Core:
 
         if op == Op.SET:
             if d["timed"] and cur.lanes[t].credit < 1:
-                # CORE-06: stall — no side effects; re-execute next slot (X occupied).
+                # CORE-05/06: stall — no side effects; re-execute next slot (X occupied).
                 return
-            if d["timed"]:
-                raise NotImplementedError("timed SET needs real lane")
             nxt.issued[t] = LaneReq(
                 kind="set",
                 mask=d["mask"],
                 val=d["val"],
                 oe=d["oe"],
-                timed=False,
+                timed=d["timed"],
             )
             th.pc = next_pc
             return
 
         if op == Op.IN:
             if d["timed"]:
-                raise NotImplementedError("IN.T needs real lane")
+                if cur.lanes[t].credit < 1:
+                    return  # CORE-05/06 stall
+                nxt.issued[t] = LaneReq(kind="in", lp=d["lp"], timed=True)
+                th.pc = next_pc
+                th.waiting = True  # CORE-07: sleeps until the lane reports completion
+                th.wait_reason = "lane"
+                th.lane_wait = "in"
+                return
             th.c = bool(self._logical_in(cur, t, d["lp"]))
             th.z = not th.c
             th.pc = next_pc
             return
 
         if op == Op.WAIT:
-            raise NotImplementedError("WAIT needs real lane")
+            if d["q"]:
+                raise NotImplementedError("WAIT.Q is G0-4")
+            tick_wait = bool(d["evmask"] & TICK_BIT)
+            if tick_wait and d["tc"] in (int(WaitTc.REARM), int(WaitTc.IDLE)):
+                raise ValueError("WAIT with TICK and tc=rearm/idle is illegal")
+            if tick_wait and cur.lanes[t].credit < 1:
+                return  # CORE-05/06 stall: a tick-WAIT is a queue entry
+            nxt.issued[t] = LaneReq(
+                kind="wait",
+                wait_mask=d["evmask"],
+                wait_tc=d["tc"],
+                timed=tick_wait,
+            )
+            th.pc = next_pc
+            th.waiting = True
+            th.wait_reason = "lane"
+            th.lane_wait = "wait"
+            return
 
         if op == Op.JMP:
             if self._eval_cond(th, d["cond"], cur, t):
@@ -524,7 +494,14 @@ class Core:
             return
 
         if op == Op.XFER:
-            raise NotImplementedError("XFER needs real lane")
+            if cur.lanes[t].credit < 1:
+                return  # CORE-05/06 stall
+            data = th.regs[d["rs"]] & 0xFF if d["mode"] != int(XferMode.IN) else 0
+            nxt.issued[t] = LaneReq(
+                kind="xfer", timed=True, mode=d["mode"], n=d["n"], rs=d["rs"], data=data
+            )
+            th.pc = next_pc
+            return
 
         if op == Op.PULL:
             if cur.fifos.h2t[t].empty_r:
@@ -557,17 +534,31 @@ class Core:
 
         if op == Op.MFS:
             spr = d["spr"]
+            ln = cur.lanes[t]
+            tcfg = cur.cfg.threads[t]
             if spr == Spr.RX:
-                if not th.result_valid:
+                if not ln.result_valid:
                     th.waiting = True
                     th.wait_reason = "mfs_rx"
                     return
-                th.regs[d["rd"]] = th.result & 0xFF
-                th.c = bool((th.result >> 8) & 1)
+                th.regs[d["rd"]] = ln.result & 0xFF
+                th.c = bool((ln.result >> 8) & 1)
                 th.z = th.regs[d["rd"]] == 0
-                th.result_valid = False
+                nxt.issued[t] = LaneReq(kind="rx_take")
             elif spr == Spr.RXH:
-                raise NotImplementedError("MFS RXH G0-3")
+                th.regs[d["rd"]] = (ln.result >> 8) & 0xFF
+                th.z = th.regs[d["rd"]] == 0
+            elif spr == Spr.TIME_L:
+                # TMR-08: value at the start of this X cycle; latches TIME_H.
+                th.regs[d["rd"]] = ln.time & 0xFF
+                th.time_latch = (ln.time >> 8) & 0xFF
+                th.z = th.regs[d["rd"]] == 0
+            elif spr == Spr.TIME_H:
+                th.regs[d["rd"]] = th.time_latch & 0xFF
+                th.z = th.regs[d["rd"]] == 0
+            elif spr in (Spr.PER_L, Spr.PER_M, Spr.PER_H, Spr.PHASE_L, Spr.PHASE_H, Spr.ECFG):
+                th.regs[d["rd"]] = self._cfg_read(tcfg, spr)
+                th.z = th.regs[d["rd"]] == 0
             elif spr == Spr.PC:
                 th.regs[d["rd"]] = th.pc & 0x7F
                 th.z = th.regs[d["rd"]] == 0
@@ -575,7 +566,7 @@ class Core:
                 th.regs[d["rd"]] = 0
                 th.z = True
             elif spr == Spr.ERR:
-                th.regs[d["rd"]] = self._err_byte(th)
+                th.regs[d["rd"]] = self._err_byte(th, ln)
                 th.z = th.regs[d["rd"]] == 0
             elif spr == Spr.EVF:
                 th.regs[d["rd"]] = th.evf & 0x1F
@@ -583,11 +574,9 @@ class Core:
             elif spr == Spr.ID:
                 th.regs[d["rd"]] = ID_V2
                 th.z = False
-            elif spr in (Spr.TIME_L, Spr.TIME_H, Spr.PER_L, Spr.PER_M, Spr.PER_H, Spr.PHASE_L, Spr.PHASE_H, Spr.ECFG):
-                raise NotImplementedError(f"MFS {Spr(spr).name} G0-3")
             elif spr == Spr.EVCLR:
-                th.regs[d["rd"]] = 0
-                th.z = True
+                th.regs[d["rd"]] = ln.ev_pending & 0xF
+                th.z = th.regs[d["rd"]] == 0
             else:
                 raise NotImplementedError(f"MFS spr={spr}")
             th.pc = next_pc
@@ -616,8 +605,12 @@ class Core:
                     th.cfg_err = False
                 if val & (1 << ErrBit.ILL):
                     th.ill = False
-            elif spr in (Spr.PER_L, Spr.PER_M, Spr.PER_H, Spr.PHASE_L, Spr.PHASE_H, Spr.ECFG, Spr.EVCLR):
-                raise NotImplementedError(f"MTS {Spr(spr).name} G0-3")
+                # Lane-owned sticky bits (MISS, OVERRUN, ARB) clear in the lane.
+                nxt.issued[t] = LaneReq(kind="err_clr", mask=val)
+            elif spr in (Spr.PER_L, Spr.PER_M, Spr.PER_H, Spr.PHASE_L, Spr.PHASE_H, Spr.ECFG):
+                nxt.cfg_write = (t, int(spr), val)  # CFG-05: same storage, applied at commit
+            elif spr == Spr.EVCLR:
+                nxt.issued[t] = LaneReq(kind="evclr", mask=val)
             elif spr in (Spr.RX, Spr.RXH, Spr.TIME_L, Spr.TIME_H, Spr.EVF, Spr.ID):
                 pass  # read-only
             else:
@@ -645,12 +638,52 @@ class Core:
         return PinUnit.visible_phys(cur, phys, filtered)
 
     @staticmethod
-    def _err_byte(th: ThreadState) -> int:
+    def _cfg_read(tcfg, spr: int) -> int:
+        if spr == Spr.PER_L:
+            return tcfg.per_fp & 0xFF
+        if spr == Spr.PER_M:
+            return (tcfg.per_fp >> 8) & 0xFF
+        if spr == Spr.PER_H:
+            return (tcfg.per_fp >> 16) & 0xF
+        if spr == Spr.PHASE_L:
+            return tcfg.phase & 0xFF
+        if spr == Spr.PHASE_H:
+            return (tcfg.phase >> 8) & 0xFF
+        # ECFG alias: [0] MSB_FIRST, [1] CLK_EN, [2] CPHA, [3] CPOL
         return (
-            int(th.miss)
+            int(tcfg.msb_first)
+            | (int(tcfg.clk_en) << 1)
+            | (int(tcfg.cpha) << 2)
+            | (int(tcfg.cpol) << 3)
+        )
+
+    @staticmethod
+    def apply_cfg_write(cfg: Cfg2, t: int, spr: int, val: int) -> None:
+        tc = cfg.threads[t]
+        val &= 0xFF
+        if spr == Spr.PER_L:
+            tc.per_fp = (tc.per_fp & ~0xFF) | val
+        elif spr == Spr.PER_M:
+            tc.per_fp = (tc.per_fp & ~(0xFF << 8)) | (val << 8)
+        elif spr == Spr.PER_H:
+            tc.per_fp = (tc.per_fp & ~(0xF << 16)) | ((val & 0xF) << 16)
+        elif spr == Spr.PHASE_L:
+            tc.phase = (tc.phase & ~0xFF) | val
+        elif spr == Spr.PHASE_H:
+            tc.phase = (tc.phase & 0xFF) | (val << 8)
+        elif spr == Spr.ECFG:
+            tc.msb_first = bool(val & 1)
+            tc.clk_en = bool(val & 2)
+            tc.cpha = bool(val & 4)
+            tc.cpol = bool(val & 8)
+
+    @staticmethod
+    def _err_byte(th: ThreadState, ln: LaneState) -> int:
+        return (
+            int(th.miss or ln.miss)
             | (int(th.under) << 1)
-            | (int(th.overrun) << 2)
-            | (int(th.arb) << 3)
+            | (int(th.overrun or ln.overrun) << 2)
+            | (int(th.arb or ln.arb) << 3)
             | (int(th.map_err) << 4)
             | (int(th.cfg_err) << 5)
             | (int(th.ill) << 6)
@@ -683,9 +716,9 @@ class Core:
         if cond == JmpCond.HE:
             return bool(cur.fifos.h2t[t].empty_r)
         if cond == JmpCond.ERR:
-            return self._err_byte(th) != 0
+            return self._err_byte(th, cur.lanes[t]) != 0
         if cond == JmpCond.ARB:
-            return th.arb
+            return th.arb or cur.lanes[t].arb
         raise ValueError(f"unhandled JMP condition {cond}")
 
     def _alu(self, th: ThreadState, fn: int, rd: int, rs: int) -> None:
@@ -893,6 +926,9 @@ class Chip:
         if getattr(fifo_nxt, "_overflow", False):
             self.linkerr |= LINKERR_OVERFLOW
 
+        if core_nxt.cfg_write is not None:
+            Core.apply_cfg_write(self._cfg, *core_nxt.cfg_write)
+
         if core_nxt.dmem_store is not None:
             addr, val = core_nxt.dmem_store
             self._dmem.data[addr % DMEM_BYTES] = val & 0xFF
@@ -916,7 +952,8 @@ class Chip:
                 "slot": self.core.x_thread,
                 "parity": parity,
                 "accepted": [ln.accepting for ln in self.lanes],
-                "lane_events": [],
+                "lane_events": [list(ln.log) for ln in self.lanes],
+                "tick": [ln.tick for ln in self.lanes],
                 "pad_out": out,
                 "pad_oe": oe,
                 "enable_r": list(self.core.enable_r),
