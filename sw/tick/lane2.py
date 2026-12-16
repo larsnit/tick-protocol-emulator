@@ -72,6 +72,7 @@ class Job:
     data: int
     msb_first: bool = True
     bits_done: int = 0
+    default: bool = False  # the MISS default job (Q-08): registers no result
     half: int = 0  # 0 = next tick is leading, 1 = trailing (engine clock only)
     sh_out: int = 0
     sh_in: int = 0
@@ -111,7 +112,6 @@ class LaneState:
     timer: TimerState = field(default_factory=TimerState)
     tick: bool = False  # tick consumed in the cycle just committed
     tick_r: bool = False  # registered tick, consumed in the NEXT cycle (TMR-05)
-    tick_lead_r: bool = True  # registered: that tick goes to the clock's active level
     # --- queue ---------------------------------------------------------------
     inp: Optional[TimedEntry] = None
     active: Optional[TimedEntry] = None
@@ -171,6 +171,8 @@ class _Ctx:
         self.vis = [_vis_lp(cur, t, lp) for lp in range(N_LOGICAL_PINS)]
         # scratch
         self.done_trailing = False  # an engine-clock job completed on its trailing tick
+        self.pin_tick = False  # pin-edge tick in this cycle (TMR-06)
+        self.tick_lead = True  # this cycle's tick goes to the clock's active level
         self.activated = False  # an entry became active since stretch start
 
 
@@ -190,13 +192,6 @@ def _vis_lp(cur: "ChipView", t: int, lp: int) -> int:
 
     cfg = cur.cfg.threads[t]
     return PinUnit.visible_phys(cur, cfg.pinmap[lp] & 7, bool(cfg.glitch & (1 << lp)))
-
-
-def _vis_lp_next(cur: "ChipView", t: int, lp: int) -> int:
-    from .iss2 import PinUnit
-
-    cfg = cur.cfg.threads[t]
-    return PinUnit.visible_next_phys(cur, cfg.pinmap[lp] & 7, bool(cfg.glitch & (1 << lp)))
 
 
 def _drive_lp(st: LaneState, cfg: ThreadCfg, lp: int, bit: int, oe: bool = True) -> None:
@@ -530,13 +525,16 @@ class Queue:
 
     def _inject_default(self, ctx: _Ctx, st: LaneState) -> None:
         cfg = ctx.cfg
-        job = Job(int(XferMode.OUT), 8, cfg.default_byte & 0xFF, msb_first=cfg.msb_first)
+        job = Job(int(XferMode.OUT), 8, cfg.default_byte & 0xFF, msb_first=cfg.msb_first,
+                  default=True)
         self.engine.load(job)
         st.active = TimedEntry("xfer", job=job)
         st.log.append("default")
         self._activate(ctx, st)
 
     def _finish_xfer(self, st: LaneState, job: Job) -> None:
+        if job.default:
+            return  # Q-08 (0.2.3): the default job registers no result, no OVERRUN
         res = job.data if job.mode == int(XferMode.OUT) else self.engine.justify(job)
         if st.result_valid:
             st.overrun = True  # ENG-07
@@ -604,7 +602,7 @@ class Queue:
         if cfg.cpha:  # next *leading* tick with no active entry
             if cfg.tick_source == int(TickSource.TIMER):
                 return True  # idle engine clock: the next tick is leading
-            return ctx.prev.tick_lead_r
+            return ctx.tick_lead
         return False  # CPHA = 0: dry point is the completing trailing tick
 
     def _event_scan(self, ctx: _Ctx, st: LaneState, evo: EvOut, cmd: TimerCmd) -> None:
@@ -633,7 +631,10 @@ class Queue:
     ) -> None:
         prev = ctx.prev
         cfg = ctx.cfg
-        tick = prev.tick_r  # TMR-05: decided from state at the end of the last cycle
+        if cfg.tick_source == int(TickSource.PIN_EDGE):
+            tick = ctx.pin_tick  # TMR-06: decided in this cycle (see Lane._pin_tick)
+        else:
+            tick = prev.tick_r  # TMR-05: decided from state at the end of the last cycle
         st.tick = tick
         running_prev = prev.timer.running
 
@@ -770,24 +771,24 @@ class Lane:
 
     @staticmethod
     def _pin_tick(ctx: _Ctx) -> tuple[bool, bool]:
-        """TMR-06: edge on the effective tick pin; edge visible in v is a tick in v.
+        """TMR-06: an edge on the effective tick pin visible in v is a tick in v.
 
-        Decided one cycle early from the committed synchroniser state (the
-        visible value of the next cycle), so the tick is registered like the
-        timer's (TMR-05).
+        Both inputs are registers: the visible level now (synchroniser output,
+        CON-05 path) and the visible level of the previous cycle (pin_prev).
         """
+        # EXCEPTION TMR-06: pin edge visible in v is a tick in v
         cfg = ctx.cfg
         lp = (cfg.clk_lp if cfg.clk_en else cfg.tick_pin) & 3
+        before = ctx.prev.pin_prev[lp]
         now = ctx.vis[lp]
-        nxt = _vis_lp_next(ctx.cur, ctx.t, lp)
         if cfg.clk_en:
-            edge = nxt != now  # both edges with the engine clock
+            edge = now != before  # both edges with the engine clock
         elif cfg.tick_on_rise:
-            edge = now == 0 and nxt == 1
+            edge = before == 0 and now == 1
         else:
-            edge = now == 1 and nxt == 0
+            edge = before == 1 and now == 0
         active_level = 0 if cfg.cpol else 1
-        return edge, nxt == active_level
+        return edge, now == active_level
 
     # -- compute -------------------------------------------------------------
 
@@ -854,11 +855,14 @@ class Lane:
             if req.kind in ("in", "wait"):
                 st.wake = False
 
+        pin_source = cfg.tick_source == int(TickSource.PIN_EDGE)
+        if pin_source:
+            ctx.pin_tick, ctx.tick_lead = self._pin_tick(ctx)
+
         cmd = TimerCmd()
         evo = self.events.compute(ctx, st, req, cmd)
         self.queue.compute(ctx, st, req, evo, cmd)
 
-        pin_source = cfg.tick_source == int(TickSource.PIN_EDGE)
         st.timer, timer_tick = self.timer.compute(
             prev.timer,
             per_fp=cfg.per_fp,
@@ -866,11 +870,7 @@ class Lane:
             cmd=cmd,
             count_ticks=not pin_source,
         )
-        if pin_source:
-            st.tick_r, st.tick_lead_r = self._pin_tick(ctx)
-        else:
-            st.tick_r = timer_tick
-            st.tick_lead_r = True
+        st.tick_r = False if pin_source else timer_tick
 
         self._stretch(ctx, st)
         st.credit = QUEUE_CAPACITY - st.occupancy  # Q-01: registered, 0..3

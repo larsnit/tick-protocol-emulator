@@ -868,6 +868,7 @@ def test_ISS01_no_unlisted_exceptions():
         "Q-05",  # lane2 Queue: next entry accepted in the completing cycle is active
         "Q-08",  # lane2 Queue: CPHA=0 dry point decided after accept in the same cycle
         "Q-17",  # lane2 Lane: stretch ends in the cycle a new entry becomes active
+        "TMR-06",  # lane2 Lane: pin edge visible in v is a tick in v
     ]
     assert sorted(found) == sorted(allow), f"EXCEPTION comments {found} != allow-list {allow}"
 

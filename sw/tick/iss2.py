@@ -230,14 +230,6 @@ class PinUnit:
             return 1 if (a + b + c) >= 2 else 0
         return cur.pins.sync[phys][1]
 
-    @staticmethod
-    def visible_next_phys(cur: ChipView, phys: int, filtered: bool) -> int:
-        """Visible level of the *next* cycle, from committed state (mirrors compute)."""
-        if filtered:
-            h0, h1, _h2 = cur.pins.filt[phys]
-            s0 = cur.pins.sync[phys][0]
-            return 1 if (s0 + h0 + h1) >= 2 else 0
-        return cur.pins.sync[phys][0]
 
 
 class Fifos:
