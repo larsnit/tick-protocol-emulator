@@ -593,20 +593,23 @@ def test_CORE09_mfs_pc():
 
 
 def test_ISA01_mts_sig_sets_other_pending():
-    src = """
+    """Replaced in G0-4: the SIG pending flag lives in the other thread's lane
+    (EV-02 kind 8, always latched). T0 signals early; T1 waits on SIG much
+    later and still completes, so the flag was set and held."""
+    t0 = """
     start: LDI r0, 1
            MTS SIG, r0
     hang:  JMP AL, hang
     """
-    img = link_threads([src, "hang: JMP AL, hang\n"])
-    cfg = make_cfg(start0=0, start1=img.symbols["t1_start"])
+    t1 = "LDI r3, 0\n" * 10 + "WAIT ev0\nLDI r2, 5\nhang: JMP AL, hang\n"
+    img = link_threads([t0, t1])
+    cfg = make_cfg(start0=0, start1=img.symbols["t1_start"],
+                   t1={"events": [{"kind": 8}]})
     chip = Chip(img, cfg)
-    boot(chip, enable=(True, False), settle=3)
-    for _ in range(10):
+    boot(chip, enable=(True, True), settle=3)
+    for _ in range(60):
         chip.step(ones())
-        if chip.core.threads[1].sig_pending:
-            return
-    pytest.fail("MTS SIG did not set other thread pending")
+    assert chip.core.threads[1].regs[2] == 5, "MTS SIG did not set the other thread's pending"
 
 
 def test_PIN01_sync_reset_1_not_touched_by_run():
@@ -869,6 +872,7 @@ def test_ISS01_no_unlisted_exceptions():
         "Q-08",  # lane2 Queue: CPHA=0 dry point decided after accept in the same cycle
         "Q-17",  # lane2 Lane: stretch ends in the cycle a new entry becomes active
         "TMR-06",  # lane2 Lane: pin edge visible in v is a tick in v
+        "Q-14",  # lane2 Queue: WAIT.Q completion activates the next entry in v
     ]
     assert sorted(found) == sorted(allow), f"EXCEPTION comments {found} != allow-list {allow}"
 

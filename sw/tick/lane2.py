@@ -90,6 +90,7 @@ class TimedEntry:
     job: Optional[Job] = None
     wait_mask: int = 0
     wait_tc: int = 0
+    act_cycle: int = -1  # WAIT.Q: cycle it became active (Q-13 counts later cycles only)
 
 
 @dataclass
@@ -174,6 +175,7 @@ class _Ctx:
         # scratch
         self.done_trailing = False  # an engine-clock job completed on its trailing tick
         self.pin_tick = False  # pin-edge tick in this cycle (TMR-06)
+        self.cmd: "TimerCmd" = None  # type: ignore[assignment]  # this cycle's timer command
         self.tick_lead = True  # this cycle's tick goes to the clock's active level
         self.activated = False  # an entry became active since stretch start
 
@@ -291,6 +293,7 @@ class Timer:
 @dataclass
 class EvOut:
     now: int = 0  # EV0..EV3 as a WAIT sees them this cycle
+    live: int = 0  # EV0..EV3 detected in this cycle, ignoring pending (WAIT.Q, Q-13)
     trap_ei: Optional[int] = None  # lowest-index event trap requested this cycle (EV-06)
 
 
@@ -303,7 +306,9 @@ class Events:
             return not cur.fifos.h2t[t].empty_r
         if e.kind == 7:  # host space available
             return not cur.fifos.t2h[t].full_r
-        if e.kind > 7:  # SIG (8) is G0-4; 9..15 reserved
+        if e.kind == 8:  # SIG: the other thread wrote MTS SIG (EV-02)
+            return bool(cur.core.sig_to[t])
+        if e.kind > 8:  # reserved (rejected at enable)
             return False
         now = ctx.vis[e.pin & 3]
         prev = ctx.prev.pin_prev[e.pin & 3]
@@ -333,10 +338,13 @@ class Events:
         clr = (req.mask & 0xF) if (req is not None and req.kind == "evclr") else 0
         pend = prev.ev_pending & ~clr  # clear first, then set: no lost edge (EV-05)
         now = 0
+        live = 0
         for ei in range(4):
             e = ctx.cfg.events[ei]
             act = self._active(ctx, ei)
-            if e.latched and e.kind in (2, 3, 4, 5):
+            if act:
+                live |= 1 << ei
+            if (e.latched and e.kind in (2, 3, 4, 5)) or e.kind == 8:  # SIG always latched
                 if act:
                     pend |= 1 << ei
                 if pend & (1 << ei):
@@ -384,7 +392,7 @@ class Events:
             cmd.start = True
         elif entry_stop or comp_stop:
             cmd.stop = True
-        return EvOut(now=now, trap_ei=trap_ei)
+        return EvOut(now=now, live=live, trap_ei=trap_ei)
 
 
 # ---------------------------------------------------------------------------
@@ -526,6 +534,11 @@ class Queue:
         """``st.active`` has just become the active entry."""
         ctx.activated = True
         a = st.active
+        if a is not None and a.kind == "waitq":
+            a.act_cycle = ctx.cur.cycle
+            if a.wait_tc in (int(WaitTc.REARM), int(WaitTc.IDLE)):
+                ctx.cmd.stop = True  # Q-15: rearm/idle stop the timer at activation
+                ctx.cmd.start = False
         if a is not None and a.kind == "xfer":
             # EXCEPTION ENG-05: with CPHA = 0 the first bit is driven in the cycle
             # the job becomes active (never at pending), so activation drives.
@@ -593,8 +606,32 @@ class Queue:
             job = Job(req.mode, req.n, req.data & 0xFF, msb_first=ctx.cfg.msb_first)
             Engine.load(job)
             return TimedEntry("xfer", job=job)
+        if req.kind == "waitq":
+            return TimedEntry("waitq", wait_mask=req.wait_mask & 0xF, wait_tc=req.wait_tc)
         assert req.kind == "wait"
         return TimedEntry("wait", wait_mask=req.wait_mask & 0x1F, wait_tc=req.wait_tc)
+
+    # -- WAIT.Q (Q-12..Q-16) ----------------------------------------------------
+
+    def _waitq_complete(self, ctx: _Ctx, st: LaneState, evo: EvOut, cmd: TimerCmd) -> None:
+        a = st.active
+        if a is None or a.kind != "waitq" or ctx.cur.cycle <= a.act_cycle:
+            return
+        if not (a.wait_mask & evo.live):
+            return  # Q-13: only events detected after activation; pending ignored
+        # EXCEPTION Q-14: on completion in v the next entry (pending, or accepted
+        # in v) becomes active in v; with CPHA = 0 its first bit has action cycle v.
+        st.log.append("waitq")
+        tc = a.wait_tc
+        self._promote(ctx, st)
+        if tc == int(WaitTc.REARM):
+            cmd.stop = False
+            cmd.start = True  # CON-10 / Q-15: re-arm in v
+        elif tc == int(WaitTc.STOP):
+            cmd.start = False
+            cmd.stop = True
+        elif st.active is not None and not ctx.prev.timer.running:
+            cmd.start = True  # Q-15: as if the next entry were accepted in v
 
     # -- tick consumption ----------------------------------------------------
 
@@ -670,7 +707,9 @@ class Queue:
         running_prev = prev.timer.running
 
         if tick:
-            if st.active is not None:
+            if st.active is not None and st.active.kind == "waitq":
+                pass  # Q-12: while WAIT.Q is active a tick is neither consumed nor MISS
+            elif st.active is not None:
                 self._consume_active(ctx, st, evo, cmd)
             elif running_prev:
                 # CON-11: timer running and a tick with no active entry.
@@ -687,16 +726,24 @@ class Queue:
                         else:
                             self._start_stretch(ctx, st)
 
+        # WAIT.Q completion before the accept, so an entry accepted in v lands
+        # behind whatever the completion promoted (Q-14).
+        self._waitq_complete(ctx, st, evo, cmd)
+
         # Accept (CON-02). A held input-register entry goes first; a fresh request
         # cannot meet a held one because credit would have been 0 (Q-06).
         incoming: list[tuple[TimedEntry, bool]] = []
         if st.inp is not None:
             incoming.append((st.inp, False))
             st.inp = None
-        if req is not None and req.timed and req.kind in ("set", "xfer", "in", "wait"):
+        if req is not None and req.timed and req.kind in ("set", "xfer", "in", "wait", "waitq"):
             incoming.append((self._make_entry(ctx, req), True))
         fresh = False
         for entry, is_fresh in incoming:
+            # Q-15: a WAIT.Q, and anything accepted behind one, never starts the timer.
+            behind_waitq = entry.kind == "waitq" or any(
+                x is not None and x.kind == "waitq" for x in (st.active, st.pending)
+            )
             # EXCEPTION Q-05: no gaps. The entry is placed after this cycle's tick
             # has been applied, so an entry accepted in the cycle the active one
             # completes is active for the next tick (never a stranded pending).
@@ -708,8 +755,8 @@ class Queue:
             else:
                 assert st.inp is None, "Q-06: input register overflow"
                 st.inp = entry
-            fresh = fresh or is_fresh
-        if fresh and not running_prev:
+            fresh = fresh or (is_fresh and not behind_waitq)
+        if fresh and not running_prev and not cmd.stop:
             cmd.start = True  # CON-12 (also with a pin-edge source, TMR-09)
 
         self._event_scan(ctx, st, evo, cmd)
@@ -892,6 +939,7 @@ class Lane:
             ctx.pin_tick, ctx.tick_lead = self._pin_tick(ctx)
 
         cmd = TimerCmd()
+        ctx.cmd = cmd
         evo = self.events.compute(ctx, st, req, cmd)
         self.queue.compute(ctx, st, req, evo, cmd)
 

@@ -57,7 +57,6 @@ class ThreadState:
     map_err: bool = False
     cfg_err: bool = False
     ill: bool = False
-    sig_pending: bool = False
     result: int = 0
     result_valid: bool = False
     time_latch: int = 0
@@ -80,6 +79,8 @@ class CoreState:
     x_thread: Optional[int] = None
     # MTS PER/PHASE/ECFG: (thread, spr, value) applied to Cfg2 at commit (CFG-05).
     cfg_write: Optional[tuple[int, int, int]] = None
+    # MTS SIG: registered one-cycle pulse into the *other* thread's lane (ISA-01).
+    sig_to: list[bool] = field(default_factory=lambda: [False, False])
 
 
 @dataclass
@@ -310,6 +311,7 @@ class Core:
         nxt.fifo_pull = None
         nxt.fifo_push = None
         nxt.x_thread = None
+        nxt.sig_to = [False, False]
         nxt.cfg_write = None
 
         # ERR.MAP from committed pin conflicts (previous cycle's resolution).
@@ -377,7 +379,6 @@ class Core:
         th.lane_wait = ""
         th.miss = th.under = th.overrun = th.arb = False
         th.map_err = th.cfg_err = th.ill = False
-        th.sig_pending = False
         th.result_valid = False
         th.result = 0
 
@@ -452,7 +453,16 @@ class Core:
 
         if op == Op.WAIT:
             if d["q"]:
-                raise NotImplementedError("WAIT.Q is G0-4")
+                # Q-12: WAIT.Q posts an event-wait queue entry; the thread does not sleep.
+                if d["evmask"] & TICK_BIT:
+                    raise ValueError("WAIT.Q with TICK in the mask is illegal (ISA-03)")
+                if cur.lanes[t].credit < 1:
+                    return  # CORE-05/06 stall
+                nxt.issued[t] = LaneReq(
+                    kind="waitq", wait_mask=d["evmask"] & 0xF, wait_tc=d["tc"], timed=True
+                )
+                th.pc = next_pc
+                return
             tick_wait = bool(d["evmask"] & TICK_BIT)
             if tick_wait and d["tc"] in (int(WaitTc.REARM), int(WaitTc.IDLE)):
                 raise ValueError("WAIT with TICK and tc=rearm/idle is illegal")
@@ -589,7 +599,7 @@ class Core:
                 th.pc = val & 0x7F
                 return
             if spr == Spr.SIG:
-                nxt.threads[1 - t].sig_pending = True
+                nxt.sig_to[1 - t] = True  # ISA-01: SIG pending of the other thread
             elif spr == Spr.ERR:
                 if val & (1 << ErrBit.MISS):
                     th.miss = False
