@@ -250,18 +250,31 @@ def test_CON08_wake_bound(dm, t):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("kind", [LOW, HIGH])
+def test_EV06_level_trap_rejected_at_enable(kind):
+    """0.2.4: a trap on a level kind is rejected at enable with ERR.CFG."""
+    src = "SET lp0=1\n" + HANG
+    r = rig(src, evcfg(NOEV, {"kind": kind, "pin": 1, "trap": True, "vector": 0}))
+    r.step(10)
+    assert r.recs[-1].cfg_err[0] and not r.recs[-1].enable_r[0]
+    assert not any(rec.slot == 0 for rec in r.recs)
+
+
 def test_EV07_enable_edge_suppresses_pin_traps_one_cycle():
+    """The first-cycle suppression is seen with a qualified edge whose qualifier
+    is already high and whose pin was high in the cycle before."""
     src = "start: LDI r3, 0\n JMP AL, start\nh: LDI r2, 1\n" + HANG
     img = link_threads([src, HANG])
-    t0 = evcfg({"kind": LOW, "pin": 1, "trap": True, "vector": img.symbols["t0.h"]})
-    r = rig(src, t0, ext=lambda c: [0 if p == 1 else 1 for p in range(8)])
+    t0 = evcfg({"kind": FALL, "pin": 1, "trap": True, "vector": img.symbols["t0.h"]})
+    # pad 1 falls so that the fall is visible exactly in the lane's first cycle
+    r = rig(src, t0, ext=lambda c: [0 if (p == 1 and c >= 9) else 1 for p in range(8)])
     r.chip.enable = [False, False]
-    r.step(10)  # the low level is visible long before the enable
+    r.step(10)
     r.chip.enable = [True, False]
     e = r.chip.cycle
     r.step(10)
-    # enable edge e, lane runs from e+1: suppressed in e+1, trap requested in e+2
-    assert first_log(r, "trap") == e + 2
+    # fall visible in e+1 (the lane's first cycle): suppressed, and not seen later
+    assert first_log(r, "trap") is None
 
 
 def test_EV07_host_traps_not_suppressed():

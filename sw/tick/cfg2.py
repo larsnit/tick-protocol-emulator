@@ -368,11 +368,16 @@ def enable_ok(th: ThreadCfg) -> bool:
 
     - ENG-09: with the engine clock on, DOUT, DIN and CLK_LP are distinct
       logical pins;
-    - §9a: event kinds 9..15 are reserved.
+    - §9a: event kinds 9..15 are reserved;
+    - EV-06 (0.2.4): no trap on a level kind (0/1).
     """
     if th.clk_en and len({th.dout_lp & 3, th.din_lp & 3, th.clk_lp & 3}) < 3:
         return False
     if any((e.kind & 0xF) > 8 for e in th.events):
+        return False
+    # Level kinds (0 low, 1 high) cannot be traps: the trap would re-fire every
+    # cycle the level holds (req 0.2.4, EV-06).
+    if any(e.trap and (e.kind & 0xF) in (0, 1) for e in th.events):
         return False
     return True
 
