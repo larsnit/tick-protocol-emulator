@@ -341,6 +341,8 @@ class Core:
             if ln.trap_req and cur.core.enable_r[t]:
                 tt = nxt.threads[t]
                 tt.pc = ln.trap_vec & 0x7F
+                if ln.trap_ev:
+                    tt.evf = ln.evf & 0x1F  # EV-06: EVF reports the winning event
                 tt.waiting = False
                 tt.wait_reason = ""
                 tt.lane_wait = ""

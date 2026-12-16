@@ -137,6 +137,7 @@ class LaneState:
     # --- traps ---------------------------------------------------------------
     trap_req: bool = False
     trap_vec: int = 0
+    trap_ev: bool = False  # the registered trap is an event trap: EVF = winner (EV-06)
     # --- debug ---------------------------------------------------------------
     log: list[str] = field(default_factory=list)
 
@@ -290,6 +291,7 @@ class Timer:
 @dataclass
 class EvOut:
     now: int = 0  # EV0..EV3 as a WAIT sees them this cycle
+    trap_ei: Optional[int] = None  # lowest-index event trap requested this cycle (EV-06)
 
 
 class Events:
@@ -343,6 +345,19 @@ class Events:
                 now |= 1 << ei
         st.ev_pending = pend
 
+        # EV-06: event traps fire on the live event (not on pending); the lower
+        # index wins. EV-07: pin-event traps are suppressed in the first cycle
+        # after the enable edge (host-data / host-space traps are not).
+        trap_ei = None
+        for ei in range(4):
+            e = ctx.cfg.events[ei]
+            if not e.trap or not self._active(ctx, ei):
+                continue
+            if prev.enable_rise and e.kind < 6:
+                continue
+            trap_ei = ei
+            break
+
         # Plain event WAIT (no TICK in mask): wait setup, not a queue entry.
         entry_stop = False
         if req is not None and req.kind == "wait" and not (req.wait_mask & TICK_BIT):
@@ -369,7 +384,7 @@ class Events:
             cmd.start = True
         elif entry_stop or comp_stop:
             cmd.stop = True
-        return EvOut(now=now)
+        return EvOut(now=now, trap_ei=trap_ei)
 
 
 # ---------------------------------------------------------------------------
@@ -821,6 +836,7 @@ class Lane:
         st.enable_rise = False
         st.tick = False
         st.trap_req = False
+        st.trap_ev = False
         st.log = []
         ctx = _Ctx(cur, t, prev)
         st.pin_prev = list(ctx.vis)  # history follows the synchronised level always
@@ -878,6 +894,15 @@ class Lane:
         cmd = TimerCmd()
         evo = self.events.compute(ctx, st, req, cmd)
         self.queue.compute(ctx, st, req, evo, cmd)
+
+        if evo.trap_ei is not None:
+            # EV-06: an event trap beats a MISS trap in the same cycle; it clears
+            # only its own pending flag; EVF reports the winning event.
+            ei = evo.trap_ei
+            Queue._trap(st, ctx.cfg.events[ei].vector)
+            st.trap_ev = True
+            st.evf = 1 << ei
+            st.ev_pending &= ~(1 << ei)
 
         st.timer, timer_tick = self.timer.compute(
             prev.timer,
