@@ -362,6 +362,21 @@ def _unpack_thread(data: bytes | bytearray, t: int) -> ThreadCfg:
     return th
 
 
+def enable_ok(th: ThreadCfg) -> bool:
+    """Consistency checks at thread enable (CFG-06). False: the enable is
+    rejected and the thread's sticky ERR.CFG is set.
+
+    - ENG-09: with the engine clock on, DOUT, DIN and CLK_LP are distinct
+      logical pins;
+    - §9a: event kinds 9..15 are reserved.
+    """
+    if th.clk_en and len({th.dout_lp & 3, th.din_lp & 3, th.clk_lp & 3}) < 3:
+        return False
+    if any((e.kind & 0xF) > 8 for e in th.events):
+        return False
+    return True
+
+
 def dict_to_thread_cfg(cfg: dict[str, Any]) -> ThreadCfg:
     """Convenience: Machine-style dict → ThreadCfg."""
     th = ThreadCfg()

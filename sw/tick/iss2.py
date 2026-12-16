@@ -9,6 +9,7 @@ from typing import Any, Optional
 
 from .assembler import Image
 from .cfg2 import LINKERR_OVERFLOW, Cfg2
+from .cfg2 import enable_ok
 from .isa import (
     DMEM_BYTES,
     HOST_FIFO_DEPTH,
@@ -316,10 +317,15 @@ class Core:
             nxt.threads[t].map_err = True
 
         # CORE-12: enable rising → reset architectural state (commits this cycle).
+        nxt.enable_r = [bool(cur.enable_w[0]), bool(cur.enable_w[1])]
         for t in range(N_THREADS):
             if cur.enable_w[t] and not cur.core.enable_r[t]:
-                self._reset_thread(nxt.threads[t], cur.cfg.threads[t].start_pc)
-        nxt.enable_r = [bool(cur.enable_w[0]), bool(cur.enable_w[1])]
+                if enable_ok(cur.cfg.threads[t]):
+                    self._reset_thread(nxt.threads[t], cur.cfg.threads[t].start_pc)
+                else:
+                    # CFG-06 / ENG-09: the enable is rejected, sticky ERR.CFG set.
+                    nxt.threads[t].cfg_err = True
+                    nxt.enable_r[t] = False
 
         slot = cur.core.parity
         nxt.parity = 1 - cur.core.parity

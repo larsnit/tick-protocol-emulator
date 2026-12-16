@@ -22,7 +22,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Optional
 
-from .cfg2 import ThreadCfg
+from .cfg2 import ThreadCfg, enable_ok
 from .isa import (
     N_LOGICAL_PINS,
     MissPolicy,
@@ -73,6 +73,7 @@ class Job:
     msb_first: bool = True
     bits_done: int = 0
     default: bool = False  # the MISS default job (Q-08): registers no result
+    line_bit: Optional[int] = None  # DOUT level this job last drove (ENG-08)
     half: int = 0  # 0 = next tick is leading, 1 = trailing (engine clock only)
     sh_out: int = 0
     sh_in: int = 0
@@ -398,9 +399,22 @@ class Engine:
         else:
             job.sh_out >>= 1
 
+    def _drive(self, ctx: _Ctx, st: LaneState, job: Job) -> None:
+        bit = self._out_bit(job)
+        _drive_lp(st, ctx.cfg, ctx.cfg.dout_lp, bit)
+        job.line_bit = bit
+
     @staticmethod
-    def _sample(ctx: _Ctx, job: Job) -> None:
+    def _sample(ctx: _Ctx, st: LaneState, job: Job) -> None:
         bit = ctx.vis[ctx.cfg.din_lp & 3]
+        # ENG-08: during `both` on an open-drain DOUT, a driven 1 sampled as 0.
+        if (
+            job.mode == int(XferMode.BOTH)
+            and ctx.cfg.pinmode[ctx.cfg.dout_lp & 3] == int(PinMode.OPENDRAIN)
+            and job.line_bit == 1
+            and bit == 0
+        ):
+            st.arb = True
         if job.msb_first:
             job.sh_in = ((job.sh_in << 1) | bit) & 0xFFFF
         else:
@@ -431,13 +445,13 @@ class Engine:
 
         if action == "activate":
             if cfg.clk_en and not cfg.cpha and drives:
-                _drive_lp(st, cfg, cfg.dout_lp, self._out_bit(job))
+                self._drive(ctx, st, job)
             return False
 
         if action == "late_lead":
             if cfg.clk_en and cfg.cpha and job.half == 0:
                 if drives:
-                    _drive_lp(st, cfg, cfg.dout_lp, self._out_bit(job))
+                    self._drive(ctx, st, job)
                 if drive_clk:
                     _drive_lp(st, cfg, cfg.clk_lp, active_level)
                 job.half = 1
@@ -448,16 +462,16 @@ class Engine:
             if job.half == 0:  # leading tick
                 if cfg.cpha:
                     if drives:
-                        _drive_lp(st, cfg, cfg.dout_lp, self._out_bit(job))
+                        self._drive(ctx, st, job)
                 elif samples:
-                    self._sample(ctx, job)
+                    self._sample(ctx, st, job)
                 if drive_clk:
                     _drive_lp(st, cfg, cfg.clk_lp, active_level)
                 job.half = 1
                 return False
             if cfg.cpha:  # trailing tick, CPHA = 1: sample, clock idle
                 if samples:
-                    self._sample(ctx, job)
+                    self._sample(ctx, st, job)
                 if drive_clk:
                     _drive_lp(st, cfg, cfg.clk_lp, 1 - active_level)
                 self._advance(job)
@@ -466,15 +480,17 @@ class Engine:
                     _drive_lp(st, cfg, cfg.clk_lp, 1 - active_level)
                 self._advance(job)
                 if drives and job.bits_done + 1 < job.n_bits:
-                    _drive_lp(st, cfg, cfg.dout_lp, self._out_bit(job))
+                    self._drive(ctx, st, job)
             job.half = 0
             job.bits_done += 1
             return job.bits_done >= job.n_bits
-        # single-edge: one tick per bit, drive and sample on that tick
-        if drives:
-            _drive_lp(st, cfg, cfg.dout_lp, self._out_bit(job))
+        # single-edge: one tick per bit, drive and sample on that tick. The sample
+        # is of the visible level (CON-05); ARB compares it with the bit that was
+        # on the wire before this tick's drive.
         if samples:
-            self._sample(ctx, job)
+            self._sample(ctx, st, job)
+        if drives:
+            self._drive(ctx, st, job)
         self._advance(job)
         job.bits_done += 1
         return job.bits_done >= job.n_bits
@@ -809,7 +825,7 @@ class Lane:
         ctx = _Ctx(cur, t, prev)
         st.pin_prev = list(ctx.vis)  # history follows the synchronised level always
 
-        if en_w and not en_r:
+        if en_w and not en_r and enable_ok(cfg):
             # CORE-12: lane reset + idle drive on enable rising (commits this cycle).
             st = LaneState()
             st.enable_rise = True
