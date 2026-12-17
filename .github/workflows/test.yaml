@@ -62,3 +62,41 @@ jobs:
             verification/rtl/tb.fst
             verification/rtl/results.xml
             verification/rtl/output/*
+
+  v2-gate1:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+
+      - name: Setup python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install tools
+        shell: bash
+        run: |
+          sudo apt-get update && sudo apt-get install -y verilator yosys
+          pip install -e . && pip install -r test/requirements.txt yowasp-yosys
+          B=$(dirname $(which yowasp-yosys))
+          for t in yosys yosys-smtbmc yosys-witness sby; do sudo ln -sf $B/yowasp-$t /usr/local/bin/$t; done
+
+      - name: Lint (SYS-08)
+        run: make lint-v2
+
+      - name: Shadow harness self-tests (VER-04)
+        run: make test-rtl2
+
+      - name: Synthesis, area, pre-layout timing (VER-08)
+        run: make synth-v2
+
+      # Until gate 1 closes, these report progress; they must not be relaxed
+      # once their milestone is done (G1-5 removes continue-on-error).
+      - name: Formal (lane properties)
+        continue-on-error: true
+        run: make formal-v2
+
+      - name: Shadow lockstep over the model tests
+        continue-on-error: true
+        run: make test-shadow

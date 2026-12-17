@@ -51,3 +51,9 @@ tt/
 
 # Cursor IDE local rules / state
 .cursor/
+
+# Tick v2 gate 1 build products
+verification/rtl2/shadow/build/
+verification/formal2/*_bmc/
+verification/formal2/*_cover/
+verification/formal2/*_prove/

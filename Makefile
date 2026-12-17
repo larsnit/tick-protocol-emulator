@@ -100,3 +100,39 @@ clean:
 	rm -rf $(REPO)/synth
 	find $(REPO) -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
 	find $(REPO) -type d -name .pytest_cache -exec rm -rf {} + 2>/dev/null || true
+
+# ---------------------------------------------------------------------------
+# Tick v2, gate 1 (src/v2): lint, shadow lockstep, formal, synthesis + STA
+# ---------------------------------------------------------------------------
+V2_PKG  := $(REPO)/src/v2/tk2_pkg.sv
+V2_SRC  := $(V2_PKG) $(filter-out $(V2_PKG),$(sort $(wildcard $(REPO)/src/v2/*.sv)))
+V2_TOPS := $(basename $(notdir $(filter-out $(V2_PKG),$(V2_SRC))))
+V2_LINT := -Wall -Wno-DECLFILENAME -Wno-IMPORTSTAR -Wno-UNUSEDPARAM
+
+.PHONY: lint-v2 test-rtl2 test-shadow formal-v2 mutate-v2 synth-v2 test-v2
+
+lint-v2:
+	@for t in $(V2_TOPS); do echo "=== verilator lint $$t"; \
+		verilator --lint-only $(V2_LINT) --top-module $$t $(V2_SRC) || exit 1; done
+	@echo "=== yosys check -assert (tk2_lanes)"
+	@yosys -q -p "read_verilog -sv $(V2_SRC); hierarchy -check -top tk2_lanes; proc; check -assert"
+
+# Harness self-tests (VER-04).
+test-rtl2:
+	cd $(REPO) && $(PYTHON) -m pytest verification/rtl2 -q
+
+# Every gate-0 model test with the RTL lanes as a shadow (summary at the end).
+test-shadow:
+	cd $(REPO) && $(PYTHON) -m pytest -p rtl2.shadow.plugin verification/model2 -q
+
+formal-v2:
+	cd $(REPO)/verification/formal2 && for j in tk2_timer tk2_pins; do \
+		sby -f $$j.sby bmc || exit 1; done
+
+mutate-v2:
+	cd $(REPO) && $(PYTHON) verification/formal2/mutate.py
+
+synth-v2:
+	cd $(REPO) && $(PYTHON) scripts/v2/synth_sta.py
+
+test-v2: lint-v2 test-rtl2 test-shadow formal-v2 synth-v2
