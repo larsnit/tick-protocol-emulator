@@ -164,6 +164,8 @@ class PinUnit:
                     continue
                 if not lane.lp_oe[lp]:
                     continue
+                if (th_cfg.oe_gate_mask >> lp) & 1 and not lane.gate_open:
+                    continue  # PIN-08: OE AND-ed with the selected level event
                 phys = th_cfg.pinmap[lp] & 7
                 drivers[phys].append((t, lp, lane.lp_drive[lp] & 1, mode))
 

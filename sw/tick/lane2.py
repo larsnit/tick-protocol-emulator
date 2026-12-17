@@ -139,6 +139,12 @@ class LaneState:
     trap_req: bool = False
     trap_vec: int = 0
     trap_ev: bool = False  # the registered trap is an event trap: EVF = winner (EV-06)
+    # --- G0-4b ------------------------------------------------------------------
+    gate_open: bool = True  # PIN-08: level of the OE-gate event (registered)
+    drv_q: Optional[tuple] = None  # ENG-12: (action cycle, bit, job) of a delayed DOUT drive
+    smp_q: Optional[list] = None  # ENG-11/TMR-11: [cycle or -1 (await rise), job, last]
+    clk_release_at: int = -1  # Q-17: CLK_LP released DRV_DLY after the data drive
+    follow_wait: bool = False  # TMR-11: timer held until CLK_LP is visible high
     # --- debug ---------------------------------------------------------------
     log: list[str] = field(default_factory=list)
 
@@ -175,6 +181,7 @@ class _Ctx:
         # scratch
         self.done_trailing = False  # an engine-clock job completed on its trailing tick
         self.pin_tick = False  # pin-edge tick in this cycle (TMR-06)
+        self.in_tick = False  # inside tick consumption: drives are "caused by a tick"
         self.cmd: "TimerCmd" = None  # type: ignore[assignment]  # this cycle's timer command
         self.tick_lead = True  # this cycle's tick goes to the clock's active level
         self.activated = False  # an entry became active since stretch start
@@ -248,6 +255,7 @@ class Timer:
         phase: int,
         cmd: TimerCmd,
         count_ticks: bool,
+        resync: bool = False,
     ) -> tuple[TimerState, bool]:
         """Next timer state and the registered tick for the next cycle (TMR-05).
 
@@ -269,6 +277,9 @@ class Timer:
             nxt.accum = 0
             nxt.phase_left = phase & 0xFFFF
             nxt.time = 0
+        elif resync and nxt.running:
+            nxt.accum = 0  # TMR-11: next interval counted from the visible rise
+            nxt.phase_left = 0
         tick_next = False
         if nxt.running:
             nxt.time = (nxt.time + 1) & 0xFFFF  # value at start of cycle s+k is k
@@ -424,8 +435,34 @@ class Engine:
 
     def _drive(self, ctx: _Ctx, st: LaneState, job: Job) -> None:
         bit = self._out_bit(job)
+        d = ctx.cfg.drv_dly & 0x3F
+        if ctx.in_tick and d:
+            # ENG-12: a DOUT drive caused by a tick has action cycle tick + DRV_DLY.
+            st.drv_q = (ctx.cur.cycle + d, bit, job)
+            return
         _drive_lp(st, ctx.cfg, ctx.cfg.dout_lp, bit)
         job.line_bit = bit
+
+    @staticmethod
+    def follow(cfg: ThreadCfg) -> bool:
+        """TMR-11 applies: CLK_FOLLOW, timer source, engine clock, open-drain CLK_LP."""
+        return bool(
+            cfg.clk_follow
+            and cfg.clk_en
+            and cfg.tick_source == int(TickSource.TIMER)
+            and cfg.pinmode[cfg.clk_lp & 3] == int(PinMode.OPENDRAIN)
+        )
+
+    def sample(self, ctx: _Ctx, st: LaneState, job: Job, release: bool = False) -> None:
+        """A sample tick. ENG-11: taken SMP_DLY cycles later; TMR-11: a sample on
+        the tick that releases CLK_LP waits for the visible rise first."""
+        d = ctx.cfg.smp_dly & 0xF
+        if release and self.follow(ctx.cfg):
+            st.smp_q = [-1, job, False]
+        elif ctx.in_tick and d:
+            st.smp_q = [ctx.cur.cycle + d, job, False]
+        else:
+            self._sample(ctx, st, job)
 
     @staticmethod
     def _sample(ctx: _Ctx, st: LaneState, job: Job) -> None:
@@ -487,14 +524,14 @@ class Engine:
                     if drives:
                         self._drive(ctx, st, job)
                 elif samples:
-                    self._sample(ctx, st, job)
+                    self.sample(ctx, st, job)
                 if drive_clk:
                     _drive_lp(st, cfg, cfg.clk_lp, active_level)
                 job.half = 1
                 return False
             if cfg.cpha:  # trailing tick, CPHA = 1: sample, clock idle
                 if samples:
-                    self._sample(ctx, st, job)
+                    self.sample(ctx, st, job, release=drive_clk)
                 if drive_clk:
                     _drive_lp(st, cfg, cfg.clk_lp, 1 - active_level)
                 self._advance(job)
@@ -511,7 +548,7 @@ class Engine:
         # is of the visible level (CON-05); ARB compares it with the bit that was
         # on the wire before this tick's drive.
         if samples:
-            self._sample(ctx, st, job)
+            self.sample(ctx, st, job)
         if drives:
             self._drive(ctx, st, job)
         self._advance(job)
@@ -653,7 +690,10 @@ class Queue:
             assert a.job is not None
             if self.engine.compute(ctx, st, a.job, "tick"):
                 ctx.done_trailing = cfg.clk_en
-                self._finish_xfer(st, a.job)
+                if st.smp_q is not None and st.smp_q[1] is a.job:
+                    st.smp_q[2] = True  # ENG-11: result registered with the last sample
+                else:
+                    self._finish_xfer(st, a.job)
                 self._promote(ctx, st)
         else:  # wait: tick consumed, EVF.TICK, no MISS (Q-09)
             # EXCEPTION Q-09: an event visible in the same cycle as the tick adds
@@ -706,6 +746,7 @@ class Queue:
         st.tick = tick
         running_prev = prev.timer.running
 
+        ctx.in_tick = bool(tick)
         if tick:
             if st.active is not None and st.active.kind == "waitq":
                 pass  # Q-12: while WAIT.Q is active a tick is neither consumed nor MISS
@@ -726,6 +767,7 @@ class Queue:
                         else:
                             self._start_stretch(ctx, st)
 
+        ctx.in_tick = False
         # WAIT.Q completion before the accept, so an entry accepted in v lands
         # behind whatever the completion promoted (Q-14).
         self._waitq_complete(ctx, st, evo, cmd)
@@ -769,7 +811,9 @@ class Queue:
                 st.miss = True
                 st.log.append("miss")
                 if pol == int(MissPolicy.SEND_DEFAULT):
+                    ctx.in_tick = True  # the default's first bit is caused by the tick
                     self._inject_default(ctx, st)
+                    ctx.in_tick = False
                 else:
                     self._start_stretch(ctx, st)
 
@@ -807,6 +851,10 @@ class Lane:
         st.tick_r = False
         st.cancel_arm = False
         st.credit = QUEUE_CAPACITY
+        st.drv_q = None
+        st.smp_q = None
+        st.clk_release_at = -1
+        st.follow_wait = False
 
     def _cancel(self, st: LaneState, cfg: ThreadCfg) -> None:
         """Q-10: clear every entry incl. the input register; pins to idle (PIN-07)."""
@@ -826,11 +874,15 @@ class Lane:
         # the timer stops (or on cancel); it never waits for a tick. Needs this
         # cycle's queue and timer results.
         if ctx.activated or not st.timer.running:
-            if st.stretch_pulling and st.stretch_save is not None:
+            d = cfg.drv_dly & 0x3F
+            if ctx.activated and d and st.stretch_pulling and st.stretch_save is not None:
+                st.clk_release_at = ctx.cur.cycle + d  # Q-17: data first, CLK_LP d later
+            elif st.stretch_pulling and st.stretch_save is not None:
                 st.lp_drive[clk], st.lp_oe[clk] = st.stretch_save
             st.stretching = False
             st.stretch_pulling = False
-            st.stretch_save = None
+            if st.clk_release_at < 0:
+                st.stretch_save = None
             st.log.append("stretch_end")
             a = st.active
             if ctx.activated and a is not None and a.kind == "xfer":
@@ -934,6 +986,8 @@ class Lane:
             if req.kind in ("in", "wait"):
                 st.wake = False
 
+        self._scheduled(ctx, st)
+
         pin_source = cfg.tick_source == int(TickSource.PIN_EDGE)
         if pin_source:
             ctx.pin_tick, ctx.tick_lead = self._pin_tick(ctx)
@@ -952,15 +1006,60 @@ class Lane:
             st.evf = 1 << ei
             st.ev_pending &= ~(1 << ei)
 
+        # TMR-11: the tick that releases an open-drain CLK_LP holds the timer
+        # until CLK_LP is visible high (checked from the next cycle on).
+        clk = cfg.clk_lp & 3
+        resync = False
+        if Engine.follow(cfg):
+            if prev.follow_wait and ctx.vis[clk] == 1:
+                st.follow_wait = False
+                resync = True
+            if st.tick and prev.lp_drive[clk] == 0 and prev.lp_oe[clk] and st.lp_drive[clk] == 1:
+                st.follow_wait = True
         st.timer, timer_tick = self.timer.compute(
             prev.timer,
             per_fp=cfg.per_fp,
             phase=cfg.phase,
             cmd=cmd,
-            count_ticks=not pin_source,
+            count_ticks=not pin_source and not (st.follow_wait and not resync),
+            resync=resync,
         )
         st.tick_r = False if pin_source else timer_tick
 
         self._stretch(ctx, st)
+
+        # PIN-08: OE gate level, registered (gated in the pad mux).
+        if cfg.oe_gate_mask & 0xF:
+            e = cfg.events[cfg.oe_gate_ev & 3]
+            st.gate_open = ctx.vis[e.pin & 3] == (1 if e.kind == 1 else 0)
         st.credit = QUEUE_CAPACITY - st.occupancy  # Q-01: registered, 0..3
         return st
+
+    def _scheduled(self, ctx: _Ctx, st: LaneState) -> None:
+        """Delayed engine actions that fall due in this cycle (ENG-11, ENG-12, Q-17,
+        TMR-11). Each was decided in an earlier cycle and only acts now."""
+        c = ctx.cur.cycle
+        cfg = ctx.cfg
+        if st.drv_q is not None and st.drv_q[0] == c:
+            _, bit, job = st.drv_q
+            _drive_lp(st, cfg, cfg.dout_lp, bit)
+            job.line_bit = bit
+            st.drv_q = None
+        if st.clk_release_at == c:
+            clk = cfg.clk_lp & 3
+            if st.stretch_save is not None:
+                st.lp_drive[clk], st.lp_oe[clk] = st.stretch_save
+            st.stretch_save = None
+            st.clk_release_at = -1
+        elif st.clk_release_at > c:
+            clk = cfg.clk_lp & 3
+            st.lp_drive[clk], st.lp_oe[clk] = 0, 1  # still holding (Q-17)
+        if st.smp_q is not None:
+            if st.smp_q[0] == -1 and ctx.prev.follow_wait and ctx.vis[cfg.clk_lp & 3] == 1:
+                st.smp_q[0] = c + (cfg.smp_dly & 0xF)  # TMR-11: rise + SMP_DLY
+            if st.smp_q[0] == c:
+                _, job, last = st.smp_q
+                st.smp_q = None
+                Engine._sample(ctx, st, job)
+                if last:
+                    self.queue._finish_xfer(st, job)

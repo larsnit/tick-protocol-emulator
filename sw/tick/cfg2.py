@@ -379,6 +379,14 @@ def enable_ok(th: ThreadCfg) -> bool:
     # cycle the level holds (req 0.2.4, EV-06).
     if any(e.trap and (e.kind & 0xF) in (0, 1) for e in th.events):
         return False
+    # PIN-08: the OE-gate event must be a level kind.
+    if th.oe_gate_mask & 0xF and th.events[th.oe_gate_ev & 3].kind not in (0, 1):
+        return False
+    # ENG-11 / ENG-12: delays below the minimum tick spacing (timer source).
+    if th.tick_source == int(TickSource.TIMER):
+        spacing = max(1, th.per_fp // 16)
+        if (th.smp_dly & 0xF) >= spacing or (th.drv_dly & 0x3F) >= spacing:
+            return False
     return True
 
 
@@ -412,6 +420,10 @@ def dict_to_thread_cfg(cfg: dict[str, Any]) -> ThreadCfg:
     th.miss_vec = int(cfg.get("miss_vector", 0)) & 0x7F
     th.smp_dly = int(cfg.get("smp_dly", 0)) & 0xF
     th.drv_dly = int(cfg.get("drv_dly", 0)) & 0x3F
+    th.oe_gate_mask = int(cfg.get("oe_gate_mask", 0)) & 0xF
+    th.oe_gate_ev = int(cfg.get("oe_gate_ev", 0)) & 3
+    th.arb_trap = bool(cfg.get("arb_trap", False))
+    th.arb_vec = int(cfg.get("arb_vector", 0)) & 0x7F
     events = cfg.get("events", [])
     th.events = []
     latch = 0
