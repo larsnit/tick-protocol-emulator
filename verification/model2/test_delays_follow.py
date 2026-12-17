@@ -60,7 +60,7 @@ def _in_job(d, word=0b1011001110, n=10, per=20.0, clk_en=False):
                         smp_dly=d, pins=pins((0, PP, 1), (1, IN, 1), (2, PP, 0), (3, PP, 0)))
     src = f"XFER {n}, in\n" + HANG
     probe = rig(src, cfg())
-    probe.step(int(per) * (2 * n + 4))
+    probe.step(math.ceil(per) * (2 * n + 4) + 20)
     t = probe.ticks()
     sample_ticks = (t[: 2 * n][0::2] if clk_en else t[:n])
     want = bits(word, n)
@@ -76,7 +76,7 @@ def _in_job(d, word=0b1011001110, n=10, per=20.0, clk_en=False):
         return e
 
     r = rig(src, cfg(), ext=ext)
-    r.step(int(per) * (2 * n + 4))
+    r.step(math.ceil(per) * (2 * n + 4) + 20)
     return r, sample_ticks, word
 
 
@@ -89,7 +89,7 @@ def test_ENG11_sample_delay_each_value(d):
     assert done == s[-1] + d, "result registered with the last (delayed) sample"
 
 
-@pytest.mark.parametrize("per,d,clk_en", [(4.0, 4, False), (4.0, 8, True)])
+@pytest.mark.parametrize("per,d,clk_en", [(4.0, 4, False), (4.0, 8, True), (2.5, 5, True), (2.75, 5, True)])
 def test_ENG11_delay_reaching_next_sample_tick(per, d, clk_en):
     """req 0.2.6: the largest legal delay lands on the next sample tick and is
     taken before that tick's own sample."""
@@ -344,7 +344,8 @@ def test_TMR11_clk_follow_restarts_interval_at_rise(per):
 
 # req 0.2.6 (G0-5 finding S1): a delay may reach the next sample (drive) tick;
 # with the engine clock on those are two ticks apart.
-@pytest.mark.parametrize("per,d,ok", [(2.0, 4, True), (2.0, 5, False), (4.0, 8, True), (4.0, 9, False)])
+@pytest.mark.parametrize("per,d,ok", [(2.0, 4, True), (2.0, 5, False), (4.0, 8, True), (4.0, 9, False),
+                                      (2.5, 5, True), (2.5, 6, False), (2.75, 5, True), (2.75, 6, False)])
 @pytest.mark.parametrize("which", ["smp_dly", "drv_dly"])
 def test_ENG11_ENG12_limit_with_engine_clock(per, d, ok, which):
     r = rig("SET lp3=1\n" + HANG, lane0(per=per, clk_en=True, **{which: d}))

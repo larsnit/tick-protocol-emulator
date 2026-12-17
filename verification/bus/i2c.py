@@ -345,36 +345,90 @@ def decode(bench, sda: int, scl: int) -> list[BusEvent]:
 
 class I2cRival:
     """A second controller that starts its transfer on the same START and shares
-    the clock (wired-AND SCL, UM10204 §3.1.8): it puts the bits of ``byte`` on
-    SDA, each ``t_hd`` cycles after SCL falls, then releases SDA for the ACK
-    clock. It does not generate SCL itself; the test ends after that byte."""
+    the clock (wired-AND SCL, UM10204 §3.1.8): it puts the bits of each byte in
+    ``data`` on SDA, each ``t_hd`` cycles after SCL falls, and releases SDA for
+    each ACK clock. It does not generate SCL for its bytes (gate-0 limit: no
+    clock synchronisation between two clock generators is modelled).
 
-    def __init__(self, sda: int, scl: int, byte: int, t_hd: int = 2):
-        self.sda, self.scl, self.byte, self.t_hd = sda, scl, byte, t_hd
+    With ``stop=True`` it ends its transfer itself once SCL has stayed high for
+    ``idle`` cycles after its last ACK clock: it pulls SCL low, pulls SDA low,
+    releases SCL and then SDA (a STOP, with ``timing``)."""
+
+    def __init__(self, sda: int, scl: int, data, t_hd: int = 2, stop: bool = False,
+                 idle: int = 200, timing: Timing = FAST):
+        self.sda, self.scl, self.t_hd = sda, scl, t_hd
+        self.data = [data] if isinstance(data, int) else list(data)
+        self.byte = self.data[0]
+        self.stop, self.idle, self.t = stop, idle, timing
         self._prev = [1] * 8
-        self._bit = -1
+        self._k = 0  # index into data
+        self._bit = -1  # -1 idle; 0..7 next data bit; 8 ACK clock pending; 9 in ACK clock
         self._pull = False
+        self._scl_pull = False
         self._at: Optional[tuple[int, bool]] = None
+        self._stop_gen: Optional[Iterator[int]] = None
+        self._stop_wait = 0
+        self._high = 0
         self.done = False
+        self.stopped = False
 
     def drive(self, c: int) -> dict[int, int]:
         if self._at is not None and c >= self._at[0]:
             self._pull = self._at[1]
             self._at = None
-        return {self.sda: 0} if self._pull else {}
+        out = {self.sda: 0} if self._pull else {}
+        if self._scl_pull:
+            out[self.scl] = 0
+        return out
+
+    def _stop_seq(self) -> Iterator[int]:
+        self._scl_pull = True
+        yield self.t.low // 2
+        self._pull = True
+        yield self.t.low // 2
+        self._scl_pull = False
+        while self._prev[self.scl] != 1:
+            yield 1
+        yield self.t.su_sto
+        self._pull = False
+        yield self.t.buf
+        self.stopped = True
 
     def observe(self, c, level, out, oe) -> None:
         sda, scl = level[self.sda], level[self.scl]
         psda, pscl = self._prev[self.sda], self._prev[self.scl]
-        if self._bit < 0 and not self.done and scl == 1 and pscl == 1 and psda == 1 and sda == 0:
+        self._prev = list(level)
+        if self._stop_gen is not None:
+            self._stop_wait -= 1
+            if self._stop_wait <= 0:
+                try:
+                    self._stop_wait = next(self._stop_gen)
+                except StopIteration:
+                    self._stop_gen = None
+            return
+        if self.done:
+            if self.stop and not self.stopped:
+                self._high = self._high + 1 if scl == 1 else 0
+                if self._high >= self.idle:
+                    self._stop_gen = self._stop_seq()
+                    self._stop_wait = next(self._stop_gen)
+            return
+        if self._bit < 0 and scl == 1 and pscl == 1 and psda == 1 and sda == 0:
             self._bit = 0  # START seen: the first bit goes out after SCL falls
             self._pull = True  # a START is SDA low: hold it like the other controller
         elif self._bit >= 0 and pscl == 1 and scl == 0:
+            if self._bit == 9:  # end of the ACK clock: next byte, or done
+                self._k += 1
+                if self._k >= len(self.data):
+                    self.done = True
+                    return
+                self._bit = 0
             if self._bit < 8:
-                self._at = (c + self.t_hd, ((self.byte >> (7 - self._bit)) & 1) == 0)
+                b = self.data[self._k]
+                self._at = (c + self.t_hd, ((b >> (7 - self._bit)) & 1) == 0)
                 self._bit += 1
             else:
                 self._at = (c + self.t_hd, False)  # release for the ACK clock
-                self._bit = -1
-                self.done = True
-        self._prev = list(level)
+                self._bit = 9
+                if self._k == len(self.data) - 1:
+                    self.done = True  # the chip may stop clocking after this ACK

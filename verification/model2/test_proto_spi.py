@@ -69,7 +69,7 @@ def test_PERF02_controller_writes_at_f4(seed, mode):
 
 @pytest.mark.parametrize("seed", SEEDS)
 @pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("smp_dly", [3, 4])
+@pytest.mark.parametrize("smp_dly", [2, 3, 4])  # 2..4 is the whole working window
 def test_PERF02_controller_reads_at_f4_with_smp_dly(seed, mode, smp_dly):
     _b, tgt, host, tx, replies = _controller_run(seed, mode, 2.0, smp_dly)
     assert tgt.received == tx

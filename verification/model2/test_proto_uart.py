@@ -120,10 +120,12 @@ def test_rx_break_gives_one_error(seed):
     assert _rx_words(h1) == [(PushTag.DATA, 0x41), (PushTag.ERR, 0x00), (PushTag.DATA, 0x42)]
 
 
-def _sample_offsets(b, sender, per):
+def _sample_offsets(b, sender, per, grid="sender"):
     """For each sent data frame: offsets (cycles) of the chip's sample instants
-    from the sender's bit middles. A tick in cycle T samples the visible level,
-    which is the pad level of cycle T - L_IN; pad cycle c is sender time c + phase."""
+    from the bit middles. A tick in cycle T samples the visible level, which is
+    the pad level of cycle T - L_IN; pad cycle c is sender time c + phase.
+    grid "sender": the sender's own bit middles; "nominal" (PERF-10, req 0.2.8):
+    start edge + (k + 1/2) * PER, the receiver's own error."""
     ticks = _ticks(b.chip, 1)
     out = []
     for fr in sender.frames:
@@ -131,20 +133,24 @@ def _sample_offsets(b, sender, per):
             continue
         tk = [T for T in ticks if fr.start < T - L_IN_FILTERED + sender.phase < fr.start + 10 * fr.bit]
         assert len(tk) == 10, (fr, tk)
-        out.append([(T - L_IN_FILTERED + sender.phase) - fr.mid(k) for k, T in enumerate(tk)])
+        mid = fr.mid if grid == "sender" else (lambda k, fr=fr: fr.start + (k + 0.5) * per)
+        out.append([(T - L_IN_FILTERED + sender.phase) - mid(k) for k, T in enumerate(tk)])
     return out
 
 
 @pytest.mark.parametrize("seed", SEEDS)
 @pytest.mark.parametrize("per", [12.0, 13.0, 16.0])
-def test_PERF10_rx_back_to_back_sampled_mid_bit(seed, per):
+@pytest.mark.parametrize("err", [-0.03, 0.0, 0.03])
+def test_PERF10_rx_back_to_back_sampled_mid_bit(seed, per, err):
+    """req 0.2.8: every sample within +-1 cycle of start edge + (k + 1/2) * PER,
+    for senders up to +-3 % off baud, back-to-back frames."""
     rnd = random.Random(seed)
     data = [rnd.randrange(256) for _ in range(6)]
-    snd = _sender(seed, per, data)
+    snd = _sender(seed, per, data, err)
     b, _, h1 = _bench(F_CLK / per, snd, with_tx=False)
     b.step(int(per * 10 * 9))
     assert _rx_words(h1) == [(PushTag.DATA, d) for d in data]
-    offs = _sample_offsets(b, snd, per)
+    offs = _sample_offsets(b, snd, per, grid="nominal")
     worst = max(abs(x) for fr in offs for x in fr)
     assert worst <= 1.0, (per, worst, offs)
 

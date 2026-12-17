@@ -387,7 +387,9 @@ def enable_ok(th: ThreadCfg) -> bool:
     # than the next sample (drive) tick, where it goes first; with the engine
     # clock those ticks are two ticks apart.
     if th.tick_source == int(TickSource.TIMER):
-        spacing = max(1, th.per_fp // 16) * (2 if th.clk_en else 1)
+        # min spacing of sample (drive) ticks: floor(PER), or floor(2 * PER)
+        # with the engine clock on (review F4: not 2 * floor(PER)).
+        spacing = max(1, (th.per_fp * (2 if th.clk_en else 1)) // 16)
         if (th.smp_dly & 0xF) > spacing or (th.drv_dly & 0x3F) > spacing:
             return False
     return True

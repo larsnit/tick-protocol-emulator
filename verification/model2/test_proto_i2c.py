@@ -168,7 +168,7 @@ def _scl_phases(b):
 
 
 @pytest.mark.parametrize("seed", SEEDS)
-@pytest.mark.parametrize("stretch", [0, 40])
+@pytest.mark.parametrize("stretch", [0, 40, 150])  # 150 > PER: outlasts the chip's low time
 def test_PERF11_controller_write_clk_follow(seed, stretch):
     rnd = random.Random(seed)
     data = [rnd.randrange(256) for _ in range(3)]
@@ -227,6 +227,48 @@ def test_controller_arbitration_loss(seed, winner_acked):
     assert pulls_after == []
 
 
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("on", ["address", "data"])
+def test_controller_arbitration_recovery(seed, on):
+    """Review F5 / D2. The rival either wins on the address (0x90 vs 0xA0) or
+    sends the same address and wins on the data byte (0x00 vs 0x01, the last
+    bit). The chip pushes the losing byte as ERR, sends no STOP of its own,
+    drains its host bytes, waits for the winner's STOP, clears ARB and runs the
+    next transfer normally."""
+    rnd = random.Random(seed)
+    if on == "address":
+        rival = I2cRival(SDA, SCL, [0x90], stop=True)
+        tgt = I2cTarget(SDA, SCL, 0x48)
+        lost, want = ADDR << 1, [(0x90, True)]
+    else:
+        rival = I2cRival(SDA, SCL, [ADDR << 1, 0x00], stop=True)
+        tgt = I2cTarget(SDA, SCL, ADDR)
+        lost, want = 0x01, [(ADDR << 1, True), (0x00, True)]
+    b, chip, host = _controller_bench(seed, [ADDR << 1, 0x01, 0x02], target=tgt, rival=rival,
+                                      steps=6000)
+    assert rival.stopped, "the rival did not get to its STOP"
+    ev = decode(b, SDA, SCL)
+    assert [(e.data, e.ack) for e in ev if e.kind == "byte"] == want
+    assert [e.kind for e in ev if e.kind != "byte"] == ["start", "stop"], "one STOP: the rival's"
+    assert [(t, d) for _c, t, d in host.rx] == [(PushTag.ERR, lost)]
+    assert not chip.lanes[0].arb, "ARB not cleared after the winner's STOP"
+    stop_c = ev[-1].cycle
+    assert not any(b.chip_pulls(c, SDA) or b.chip_pulls(c, SCL)
+                   for c in range(stop_c - 300, stop_c + 1)), "chip drove the bus while waiting"
+    # the next transfer from the host goes out normally
+    tgt.addr = ADDR
+    data = [rnd.randrange(256) for _ in range(2)]
+    host.send([ADDR << 1, 0x20] + data, last_on_final=True)
+    n0 = len(ev)
+    b.step(9000)
+    ev2 = decode(b, SDA, SCL)[n0:]
+    assert [(e.data, e.ack) for e in ev2 if e.kind == "byte"] == \
+        [(ADDR << 1, True), (0x20, True)] + [(d, True) for d in data]
+    assert ev2[0].kind == "start" and ev2[-1].kind == "stop"
+    assert tgt.written[-2:] == data
+    assert len(host.rx) == 1
+
+
 # ---------------------------------------------------------------------------
 # chip = monitor (i2c_monitor.asm)
 # ---------------------------------------------------------------------------
@@ -269,14 +311,18 @@ def test_regress_A12_i2c_target_releases_sda_after_ack(seed):
     b, ctl, chip, mem = _target_bench(seed, "400k", script)
     assert ctl.acks == [True, True, True]
     assert _read_dmem(chip)[ptr] == 0xA5
-    # the data byte's eight SCL-high windows (after the pointer's ACK clock)
+    # the data byte's eight SCL-high windows (after the pointer's ACK clock),
+    # each from the SCL rise to the next SCL fall (review F5: whole window)
     lv = b.line(SCL)
     rises = [b.c0 + i for i in range(1, len(lv)) if lv[i - 1] == 0 and lv[i] == 1]
+    falls = [b.c0 + i for i in range(1, len(lv)) if lv[i - 1] == 1 and lv[i] == 0]
     byte3 = rises[18:26]  # clocks 1-9 address, 10-18 pointer, 19-26 data bits
     for k, r in enumerate(byte3):
+        f = next(x for x in falls if x > r)
         if (0xA5 >> (7 - k)) & 1:
-            assert not b.chip_pulls(r, SDA), (k, "target holds SDA on a 1 bit")
-            assert b.at(r)[SDA] == 1
+            for c in range(r, f):
+                assert not b.chip_pulls(c, SDA), (k, c, "target holds SDA during a 1 bit")
+                assert b.at(c)[SDA] == 1
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -285,7 +331,37 @@ def test_regress_A13_i2c_controller_nack_on_empty_bus(seed):
     ev = decode(b, SDA, SCL)
     assert [(e.kind, e.data, e.ack) for e in ev] == [("start", 0, False), ("byte", ADDR << 1, False),
                                                      ("stop", 0, False)]
-    assert host.rx == []
+    assert [(t, d) for _c, t, d in host.rx] == [(PushTag.ERR, ADDR << 1)]  # review D1
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("at", ["address", "data"])
+def test_controller_nack_drains_rest_of_transfer(seed, at):
+    """Review D1: a NACK (on the address, or on the second data byte) ends the
+    transfer with ERR and a STOP; the host bytes left up to LAST are drained,
+    not sent as the next transfer's address. The next transfer then works."""
+    rnd = random.Random(seed)
+    tgt = I2cTarget(SDA, SCL, ADDR if at == "data" else 0x33, nack_after=1)
+    first = [ADDR << 1, 0x04, 0x11, 0x22, 0x33]
+    b, chip, host = _controller_bench(seed, first, target=tgt, steps=9000)
+    refused = 0x22 if at == "data" else ADDR << 1
+    assert [(t, d) for _c, t, d in host.rx] == [(PushTag.ERR, refused)]
+    ev = decode(b, SDA, SCL)
+    sent = [e.data for e in ev if e.kind == "byte"]
+    assert sent == ([ADDR << 1, 0x04, 0x11, 0x22] if at == "data" else [ADDR << 1])
+    assert [e.kind for e in ev if e.kind != "byte"] == ["start", "stop"]
+    # next transfer, to a target that answers
+    tgt.addr, tgt.nack_after = ADDR, None
+    data = [rnd.randrange(256) for _ in range(2)]
+    host.send([ADDR << 1, 0x10] + data, last_on_final=True)
+    n0 = len(ev)
+    b.step(9000)
+    ev2 = decode(b, SDA, SCL)[n0:]
+    assert [(e.kind, e.data, e.ack) for e in ev2 if e.kind == "byte"] == \
+        [("byte", ADDR << 1, True), ("byte", 0x10, True)] + [("byte", d, True) for d in data]
+    assert ev2[0].kind == "start" and ev2[-1].kind == "stop"
+    assert tgt.written[-2:] == data
+    assert len(host.rx) == 1
 
 
 @pytest.mark.parametrize("seed", SEEDS)

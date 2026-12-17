@@ -6,6 +6,13 @@
 ; the reference left them in RX, so every pushed byte was one result behind.
 ; Port fix (finding I4): ARB is checked before the ACK test, and also after
 ; each data byte; the reference sent a STOP into the winner's transfer.
+; Fix (review D1): after a NACK the rest of the host's transfer (up to LAST) is
+; drained and the refused byte is pushed as ERR before the STOP; the reference
+; sent the leftover bytes as the next transfer's address.
+; Fix (review D2): after lost arbitration the program drains the host's bytes,
+; waits for the winner's STOP (EV1, not latched), clears ARB and goes back to
+; idle; the reference slept for ever (WAIT 0, idle).
+; Events: EV0 = host data, EV1 = STOP (SDA rises while SCL is high).
 ;@ {"defaults": {"sda_pad": 0, "scl_pad": 1, "per": 66.0},
 ;@  "pins": [{"mode": "OD", "idle": 1, "physical": "sda_pad"},
 ;@           {"mode": "OD", "idle": 1, "physical": "scl_pad"},
@@ -14,7 +21,7 @@
 ;@  "dout_lp": 0, "din_lp": 2, "clk_lp": 1, "msb_first": true, "clk_en": true,
 ;@  "cpol": 1, "cpha": 1, "clk_follow": 1, "drv_dly": 15,
 ;@  "tick_source": "TIMER", "per": "per", "phase": 0,
-;@  "events": [{"kind": 6}],
+;@  "events": [{"kind": 6}, {"kind": 5, "pin": 2, "qual_pin": 1}],
 ;@  "miss_policy": "FLAG"}
 
 ; I2C controller, write or read, with STOP
@@ -27,7 +34,7 @@ idle:  WAIT    ev0
        MFS     r1, RX           ; address as read back (discard)
        MFS     r1, RX           ; Z = ACK
        JMP     ARB, lost        ; I4: arbitration first (a loser must not send STOP)
-       JMP     NZ, stop         ; nobody answered
+       JMP     NZ, nak          ; nobody answered
        ANDI    r0, 0x01
        JMP     NZ, rd
 wr:    PULL    r0
@@ -36,7 +43,7 @@ wr:    PULL    r0
        MFS     r1, RX
        MFS     r1, RX
        JMP     ARB, lost        ; I4: arbitration can be lost on data bytes too
-       JMP     NZ, stop         ; target refused the byte
+       JMP     NZ, nak          ; target refused the byte
        JMP     LAST, stop
        JMP     wr
 rd:    PULL    r2               ; one host byte per byte to read
@@ -57,6 +64,17 @@ stop:  SET.T   scl=0            ; SCL rests HIGH after a byte: pull it low first
        SET.T   sda=1            ; SDA rises while SCL high = STOP
        WAIT    tick, stop
        JMP     idle
+nak:   JMP     LAST, nakx       ; D1: drain the rest of this transfer
+       PULL    r2
+       JMP     nak
+nakx:  PUSH    r0, ERR          ; the refused byte (address or data)
+       JMP     stop
 lost:  SET     sda=1            ; arbitration lost: release at once (P6 does it in the lane)
-       PUSH    r0, ERR
-       WAIT    0, idle
+       PUSH    r0, ERR          ; the byte that lost
+ldr:   JMP     LAST, lwt        ; D2: drain the rest of this transfer
+       PULL    r2
+       JMP     ldr
+lwt:   WAIT    ev1, idle        ; timer off; wait for the winner's STOP
+       LDI     r1, 0x08
+       MTS     ERR, r1          ; clear ARB
+       JMP     idle
