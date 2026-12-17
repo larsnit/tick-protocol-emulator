@@ -74,6 +74,7 @@ class Job:
     bits_done: int = 0
     default: bool = False  # the MISS default job (Q-08): registers no result
     line_bit: Optional[int] = None  # DOUT level this job last drove (ENG-08)
+    arb_lost: bool = False  # ENG-14: ARB set during this job; DOUT 1 for the rest
     half: int = 0  # 0 = next tick is leading, 1 = trailing (engine clock only)
     sh_out: int = 0
     sh_in: int = 0
@@ -182,6 +183,7 @@ class _Ctx:
         self.done_trailing = False  # an engine-clock job completed on its trailing tick
         self.pin_tick = False  # pin-edge tick in this cycle (TMR-06)
         self.in_tick = False  # inside tick consumption: drives are "caused by a tick"
+        self.arb_lost_now = False  # ENG-14: a job lost arbitration in this cycle
         self.cmd: "TimerCmd" = None  # type: ignore[assignment]  # this cycle's timer command
         self.tick_lead = True  # this cycle's tick goes to the clock's active level
         self.activated = False  # an entry became active since stretch start
@@ -424,6 +426,8 @@ class Engine:
 
     @staticmethod
     def _out_bit(job: Job) -> int:
+        if job.mode == int(XferMode.IN):
+            return 1  # ENG-13: in-jobs release DOUT (ENG-14 is in _drive_dout)
         return (job.sh_out >> 7) & 1 if job.msb_first else job.sh_out & 1
 
     @staticmethod
@@ -440,7 +444,16 @@ class Engine:
             # ENG-12: a DOUT drive caused by a tick has action cycle tick + DRV_DLY.
             st.drv_q = (ctx.cur.cycle + d, bit, job)
             return
-        _drive_lp(st, ctx.cfg, ctx.cfg.dout_lp, bit)
+        self._drive_dout(ctx.cfg, st, job, bit)
+
+    @staticmethod
+    def _drive_dout(cfg: ThreadCfg, st: LaneState, job: Job, bit: int) -> None:
+        if job.arb_lost:
+            bit = 1  # ENG-14: also a drive decided before the loss but acting after it
+        dout = cfg.dout_lp & 3
+        # ENG-13: an in-job drives 1 with OE unchanged (open-drain: release).
+        oe = bool(st.lp_oe[dout]) if job.mode == int(XferMode.IN) else True
+        _drive_lp(st, cfg, dout, bit, oe)
         job.line_bit = bit
 
     @staticmethod
@@ -475,6 +488,9 @@ class Engine:
             and bit == 0
         ):
             st.arb = True
+            if not job.arb_lost:
+                job.arb_lost = True
+                ctx.arb_lost_now = True  # ENG-14: ARB trap cause
         if job.msb_first:
             job.sh_in = ((job.sh_in << 1) | bit) & 0xFFFF
         else:
@@ -498,7 +514,7 @@ class Engine:
         ``tick``: consume one tick (ENG-03 / ENG-04).
         """
         cfg = ctx.cfg
-        drives = job.mode in (int(XferMode.OUT), int(XferMode.BOTH))
+        drives = True  # ENG-13: in-jobs drive too (always 1, see _out_bit)
         samples = job.mode in (int(XferMode.IN), int(XferMode.BOTH))
         drive_clk = cfg.tick_source == int(TickSource.TIMER)
         active_level = 0 if cfg.cpol else 1
@@ -997,6 +1013,12 @@ class Lane:
         evo = self.events.compute(ctx, st, req, cmd)
         self.queue.compute(ctx, st, req, evo, cmd)
 
+        if ctx.arb_lost_now and cfg.arb_trap and not st.trap_req:
+            # ENG-14: ARB as a trap cause with its own vector. Priority (0.2.5):
+            # event traps > MISS trap > ARB trap; EVF unchanged, as for MISS.
+            Queue._trap(st, cfg.arb_vec)
+            st.log.append("arb_trap")
+
         if evo.trap_ei is not None:
             # EV-06: an event trap beats a MISS trap in the same cycle; it clears
             # only its own pending flag; EVF reports the winning event.
@@ -1042,8 +1064,7 @@ class Lane:
         cfg = ctx.cfg
         if st.drv_q is not None and st.drv_q[0] == c:
             _, bit, job = st.drv_q
-            _drive_lp(st, cfg, cfg.dout_lp, bit)
-            job.line_bit = bit
+            Engine._drive_dout(cfg, st, job, bit)
             st.drv_q = None
         if st.clk_release_at == c:
             clk = cfg.clk_lp & 3
