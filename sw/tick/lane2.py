@@ -122,6 +122,7 @@ class LaneState:
     stretching: bool = False
     stretch_pulling: bool = False
     stretch_save: Optional[tuple[int, int]] = None
+    stretch_tick: int = -1  # Q-17 (0.2.7): the tick that started the stretch
     cancel_arm: bool = False  # registered cancel: clears everything next cycle (Q-10)
     # --- sticky errors, results ---------------------------------------------
     miss: bool = False
@@ -184,6 +185,7 @@ class _Ctx:
         self.pin_tick = False  # pin-edge tick in this cycle (TMR-06)
         self.in_tick = False  # inside tick consumption: drives are "caused by a tick"
         self.arb_lost_now = False  # ENG-14: a job lost arbitration in this cycle
+        self.late_at: Optional[int] = None  # Q-17 (0.2.7): action cycle of a late-lead drive
         self.cmd: "TimerCmd" = None  # type: ignore[assignment]  # this cycle's timer command
         self.tick_lead = True  # this cycle's tick goes to the clock's active level
         self.activated = False  # an entry became active since stretch start
@@ -440,6 +442,9 @@ class Engine:
     def _drive(self, ctx: _Ctx, st: LaneState, job: Job) -> None:
         bit = self._out_bit(job)
         d = ctx.cfg.drv_dly & 0x3F
+        if ctx.late_at is not None and ctx.late_at > ctx.cur.cycle:
+            st.drv_q = (ctx.late_at, bit, job)  # Q-17 (0.2.7): missed tick + DRV_DLY
+            return
         if ctx.in_tick and d:
             # ENG-12: a DOUT drive caused by a tick has action cycle tick + DRV_DLY.
             st.drv_q = (ctx.cur.cycle + d, bit, job)
@@ -610,6 +615,7 @@ class Queue:
         st.stretching = True
         st.stretch_pulling = False
         st.stretch_save = (st.lp_drive[clk], st.lp_oe[clk])
+        st.stretch_tick = ctx.cur.cycle
         ctx.activated = False
         st.log.append("stretch")
 
@@ -891,8 +897,20 @@ class Lane:
         # cycle's queue and timer results.
         if ctx.activated or not st.timer.running:
             d = cfg.drv_dly & 0x3F
+            c = ctx.cur.cycle
+            # Q-17 (0.2.7): the late data drive acts no earlier than the missed
+            # tick + DRV_DLY (it replaces that tick's drive, ENG-12); CLK_LP is
+            # held until DRV_DLY after it. CLK_LP is low here (the stretch began
+            # on its falling tick), so holding it on is legal.
+            data_at = max(c, st.stretch_tick + d) if (ctx.activated and d) else c
+            if data_at > c and st.stretch_save is not None and not st.stretch_pulling \
+                    and cfg.pinmode[clk] == int(PinMode.OPENDRAIN) and ctx.vis[clk] == 0:
+                st.lp_drive[clk], st.lp_oe[clk] = 0, 1
+                st.stretch_pulling = True
+            if data_at > c:
+                ctx.late_at = data_at
             if ctx.activated and d and st.stretch_pulling and st.stretch_save is not None:
-                st.clk_release_at = ctx.cur.cycle + d  # Q-17: data first, CLK_LP d later
+                st.clk_release_at = data_at + d  # Q-17: data first, CLK_LP d later
             elif st.stretch_pulling and st.stretch_save is not None:
                 st.lp_drive[clk], st.lp_oe[clk] = st.stretch_save
             st.stretching = False
@@ -903,6 +921,7 @@ class Lane:
             a = st.active
             if ctx.activated and a is not None and a.kind == "xfer":
                 self.engine.compute(ctx, st, a.job, "late_lead")  # type: ignore[arg-type]
+            ctx.late_at = None
             return
         if cfg.pinmode[clk] != int(PinMode.OPENDRAIN):
             return  # only an open-drain CLK_LP can be held

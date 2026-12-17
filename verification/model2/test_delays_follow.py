@@ -189,6 +189,34 @@ def test_Q17_data_before_clk_release_by_drv_dly(d):
     assert not _pulls(r.at(a + d), SCL), "SCL not released at activation + DRV_DLY"
 
 
+@pytest.mark.parametrize("d", [4, 8])
+def test_Q17_late_job_keeps_drv_dly_after_its_tick(d):
+    """req 0.2.7: a job that becomes active at or just after the tick it missed
+    drives its data no earlier than that tick + DRV_DLY, and CLK_LP is held
+    until DRV_DLY after the data. Swept over the job's arrival time."""
+    src = "LDI r0, 0xFF\n XFER r0, 1, out\n PULL r1\n XFER r1, 1, out\n" + HANG
+    probe = rig(src, _target_cfg(drv_dly=d), ext=_controller(20))
+    probe.step(120)
+    log = [tr["lane_events"][0] for tr in probe.chip.trace]
+    T = next(c for c, l in enumerate(log) if "stretch" in l)
+    late_cases = 0
+    for push in range(T - 8, T + 4):
+        r = rig(src, _target_cfg(drv_dly=d), ext=_controller(20))
+        r.step(push)
+        r.chip.host_push(0, 0x00)
+        r.step(T + 3 * d + 30 - push)
+        lg = [tr["lane_events"][0] for tr in r.chip.trace]
+        a = next(c for c in range(T - 10, len(lg)) if "stretch_end" in lg[c] or
+                 (r.chip.trace[c]["accepted"][0] is not None and r.chip.trace[c]["accepted"][0].kind == "xfer"))
+        late_cases += a <= T + d
+        sda_on = next(c for c in range(T - 10, T + 3 * d + 20) if _pulls(r.at(c), SDA))
+        assert sda_on >= T + d, (push, T, sda_on, "data earlier than missed tick + DRV_DLY")
+        if any(_pulls(r.at(c), SCL) for c in range(T, sda_on + 1)):
+            rel = next(c for c in range(sda_on, sda_on + 3 * d + 20) if not _pulls(r.at(c), SCL))
+            assert rel >= sda_on + d, (push, sda_on, rel, "SCL released less than DRV_DLY after data")
+    assert late_cases >= 2, "the sweep did not hit a job arriving within DRV_DLY of its tick"
+
+
 # ---------------------------------------------------------------------------
 # TMR-11
 # ---------------------------------------------------------------------------
