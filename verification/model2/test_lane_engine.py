@@ -278,3 +278,26 @@ def test_ENG02_no_indexed_select():
     bad = re.findall(r"(?:<<|>>)\s*(?![0-9])[\w(]", src)
     bad += re.findall(r"\bbin\(|\[\s*\w+\s*\]\s*for|\bdata\s*>>", src)
     assert not bad, bad
+
+
+# --- added after the G0-4 mutation re-run --------------------------------------
+
+
+def test_ENG05_cpha0_no_drive_after_last_bit():
+    """CPHA = 0: the trailing tick of the last bit drives nothing; DOUT keeps
+    the last bit (no extra bit is shifted out)."""
+    r = rig("LDI r0, 0x01\n XFER r0, 8, out\n" + HANG, eng_cfg(0, 0))
+    r.step(140)
+    lead, trail = lead_trail(r)
+    assert r.at(trail[7] - 1).pad_out[DOUT] == 1
+    assert all(r.at(c).pad_out[DOUT] == 1 for c in range(trail[7], trail[7] + 20))
+
+
+def test_ENG08_single_edge_compares_with_bit_before_tick():
+    """Single-edge: on the tick that drives a 1 after a 0, the sample still sees
+    the 0 that was on the wire; compared with the earlier bit (0) that is no ARB."""
+    cfg = _arb_cfg(clk_en=False)
+    r = rig("LDI r0, 0x0F\n XFER r0, 8, both\n" + HANG, cfg)
+    r.step(140)
+    assert len(r.ticks()) >= 8
+    assert not any(rec.arb[0] for rec in r.recs)

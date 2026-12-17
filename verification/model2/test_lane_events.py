@@ -355,3 +355,35 @@ def test_LANE01_lanes_independent():
     assert first_log(a, "trap", 1) is None
     for x, y in zip(a.recs, b.recs):
         assert x.pad_out[4:] == y.pad_out[4:] and x.pad_oe[4:] == y.pad_oe[4:], x.cycle
+
+
+# --- added after the G0-4 mutation re-run --------------------------------------
+
+
+@pytest.mark.parametrize("kind", [RISE, FALL])
+def test_EV02_edge_kind_is_not_a_level(kind):
+    """An edge event does not fire while the pin merely sits at the level the
+    edge would produce; it fires once, in the cycle the edge is visible."""
+    M = 40
+    to = 1 if kind == RISE else 0  # the level the edge ends at
+    # held at that level from the start: no edge, no completion
+    r = rig("WAIT ev0\n" + HANG, evcfg({"kind": kind, "pin": 1}),
+            ext=lambda c: [to if p == 1 else 1 for p in range(8)])
+    r.step(60)
+    assert not any(rec.complete[0] for rec in r.recs), "level mistaken for an edge"
+    # the edge itself, given in M, is visible in M+2
+    r = rig("WAIT ev0\n" + HANG, evcfg({"kind": kind, "pin": 1}),
+            ext=lambda c: [((1 - to) if c < M else to) if p == 1 else 1 for p in range(8)])
+    r.step(60)
+    assert [rec.cycle for rec in r.recs if rec.complete[0]] == [M + 2]
+
+
+@pytest.mark.parametrize("qual,fires", [(1, True), (0, False)])
+def test_EV02_qualified_fall_needs_qualifier_high(qual, fires):
+    """Kind 4: a fall on `pin` counts only while the qualifier pin is high."""
+    M = 40
+    ext = lambda c: [(0 if c >= M else 1) if p == 1 else (qual if p == 2 else 1) for p in range(8)]
+    r = rig("WAIT ev0\n" + HANG, evcfg({"kind": 4, "pin": 1, "qual_pin": 2}), ext=ext)
+    r.step(60)
+    done = [rec.cycle for rec in r.recs if rec.complete[0]]
+    assert done == ([M + 2] if fires else [])

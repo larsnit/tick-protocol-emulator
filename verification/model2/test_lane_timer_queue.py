@@ -486,3 +486,31 @@ def test_TMR06_pin_tick_in_visible_cycle(rise, filt):
     want = M + (3 if filt else 2)
     assert r.ticks() == [want]
     assert r.at(want).pad_out[0] == 1 and r.at(want - 1).pad_out[0] == 0
+
+
+# --- added after the G0-4 mutation re-run --------------------------------------
+
+
+def test_CON11_no_miss_on_pin_ticks_before_any_request():
+    """Pin-edge source: edges before any timed request are ticks with the timer
+    stopped, so they are not MISS (CON-11 needs a running timer)."""
+    t0 = lane0(tick_source=TickSource.PIN_EDGE, tick_on_rise=False, tick_pin=2,
+               pins=pins((0, PP, 0), (1, IN, 1), (2, IN, 1), (3, IN, 1)))
+    r = rig("LDI r0, 1\n" + HANG, t0,
+            ext=lambda c: [1, 1, 0 if (c // 5) % 2 else 1] + [1] * 5)
+    r.step(80)
+    assert len(r.ticks()) >= 5, "precondition: pin ticks happen"
+    assert not any(rec.miss[0] for rec in r.recs)
+
+
+@pytest.mark.parametrize("mask,cleared", [(0x01, True), (0x02, False), (0x7E, False)])
+def test_ERR_clear_miss_by_its_own_bit(mask, cleared):
+    """MTS ERR clears exactly the sticky bits set in the mask (MISS is bit 0)."""
+    src = f"SET.T lp0=1\n" + "LDI r3, 0\n" * 20 + f"LDI r0, {mask}\n MTS ERR, r0\n" + HANG
+    r = rig(src, lane0(per=5.0, phase=2, miss_policy=MissPolicy.FLAG))
+    rec = r.run_until(lambda x: x.accepted[0] is not None and x.accepted[0].kind == "err_clr",
+                      limit=120)
+    c = rec.cycle
+    assert r.at(c - 1).miss[0], "precondition: MISS set before the clear"
+    assert not rec.tick[0], "precondition: no tick (and no new MISS) in the clear cycle"
+    assert rec.miss[0] is (not cleared)

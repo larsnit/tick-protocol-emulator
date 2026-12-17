@@ -256,3 +256,21 @@ def test_EV02_sig_as_waitq_and_trap():
     r.step(80)
     assert r.chip.core.threads[1].regs[2] == 6
     assert r.chip.core.threads[1].evf == 0b0001
+
+
+# --- added after the G0-4 mutation re-run --------------------------------------
+
+
+def test_Q13_waitq_promoted_on_tick_ignores_edge_in_that_cycle():
+    """A WAIT.Q that becomes active by promotion (the SET.T ahead of it consumed
+    its tick in T) does not complete on an edge visible in T itself."""
+    src = "SET.T lp0=1\n WAIT.Q ev0\n" + HANG
+    probe = rig(src, cfg({"kind": FALL, "pin": 1}))
+    probe.step(30)
+    T = probe.ticks()[0]
+    r = rig(src, cfg({"kind": FALL, "pin": 1}), ext=edges(p1=T - 2))
+    r.step(60)
+    assert log_cycles(r, "waitq") == []
+    r = rig(src, cfg({"kind": FALL, "pin": 1}), ext=edges(p1=T - 1))
+    r.step(60)
+    assert log_cycles(r, "waitq") == [T + 1]
