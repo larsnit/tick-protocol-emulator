@@ -383,9 +383,12 @@ def enable_ok(th: ThreadCfg) -> bool:
     if th.oe_gate_mask & 0xF and th.events[th.oe_gate_ev & 3].kind not in (0, 1):
         return False
     # ENG-11 / ENG-12: delays below the minimum tick spacing (timer source).
+    # Limit (req 0.2.6, G0-5 finding S1): a delayed sample (drive) acts no later
+    # than the next sample (drive) tick, where it goes first; with the engine
+    # clock those ticks are two ticks apart.
     if th.tick_source == int(TickSource.TIMER):
-        spacing = max(1, th.per_fp // 16)
-        if (th.smp_dly & 0xF) >= spacing or (th.drv_dly & 0x3F) >= spacing:
+        spacing = max(1, th.per_fp // 16) * (2 if th.clk_en else 1)
+        if (th.smp_dly & 0xF) > spacing or (th.drv_dly & 0x3F) > spacing:
             return False
     return True
 

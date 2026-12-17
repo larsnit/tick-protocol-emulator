@@ -39,15 +39,17 @@ def _ev(v, env):
 
 def thread_cfg(name: str, t: int, symbols: dict, params: dict, override: dict | None = None) -> dict:
     h = header(name)
-    env = {"f": F_CLK, **params}
+    env = {"f": F_CLK, **h.pop("defaults", {}), **params}
     d: dict = {}
     for k, v in h.items():
+        if k == "defaults":
+            continue
         if k == "pins":
             d["pins"] = [
                 {
-                    "physical": p.get("physical", 4 * t + i),
+                    "physical": int(_ev(p.get("physical", 4 * t + i), env)),
                     "mode": _MODES[p["mode"]],
-                    "idle": p.get("idle", 1),
+                    "idle": int(_ev(p.get("idle", 1), env)),
                     "glitch_filter": p.get("glitch_filter", False),
                 }
                 for i, p in enumerate(v)
@@ -65,6 +67,8 @@ def thread_cfg(name: str, t: int, symbols: dict, params: dict, override: dict | 
         elif k == "miss_policy":
             d[k] = {"FLAG": MissPolicy.FLAG, "TRAP": MissPolicy.TRAP,
                     "DEFAULT": MissPolicy.SEND_DEFAULT, "STRETCH": MissPolicy.STRETCH}[v]
+        elif k in ("cpol", "cpha", "clk_en", "msb_first", "clk_follow", "arb_trap"):
+            d[k] = bool(_ev(v, env))
         elif isinstance(v, str) and v.startswith("@"):
             d[k] = symbols[f"t{t}.{v[1:]}"]
         else:
@@ -78,14 +82,17 @@ def thread_cfg(name: str, t: int, symbols: dict, params: dict, override: dict | 
 
 
 def build(t0: str | None, t1: str | None, params: dict | None = None,
-          override0: dict | None = None, override1: dict | None = None):
-    """Image + Cfg2 for program t0 on thread 0 and t1 on thread 1 (None: idle)."""
+          override0: dict | None = None, override1: dict | None = None,
+          params0: dict | None = None, params1: dict | None = None):
+    """Image + Cfg2 for program t0 on thread 0 and t1 on thread 1 (None: idle).
+    ``params`` go to both threads' header expressions, ``params0/1`` to one."""
     params = params or {}
+    tparams = [{**params, **(params0 or {})}, {**params, **(params1 or {})}]
     hang = "hang: JMP AL, hang\n"
     srcs = [source(t0) if t0 else hang, source(t1) if t1 else hang]
     img = link_threads(srcs)
     cfgs = [
-        thread_cfg(n, t, img.symbols, params, o) if n else None
+        thread_cfg(n, t, img.symbols, tparams[t], o) if n else None
         for t, (n, o) in enumerate(((t0, override0), (t1, override1)))
     ]
     cfg = make_cfg(t0=cfgs[0], t1=cfgs[1],

@@ -89,12 +89,20 @@ def test_ENG11_sample_delay_each_value(d):
     assert done == s[-1] + d, "result registered with the last (delayed) sample"
 
 
+@pytest.mark.parametrize("per,d,clk_en", [(4.0, 4, False), (4.0, 8, True)])
+def test_ENG11_delay_reaching_next_sample_tick(per, d, clk_en):
+    """req 0.2.6: the largest legal delay lands on the next sample tick and is
+    taken before that tick's own sample."""
+    r, s, word = _in_job(d, word=0x5A, n=8, per=per, clk_en=clk_en)
+    assert r.recs[-1].result_valid[0] and r.recs[-1].result[0] == 0x5A
+
+
 def test_ENG11_sample_delay_engine_clock():
     r, s, word = _in_job(3, word=0xA5, n=8, per=10.0, clk_en=True)
     assert r.recs[-1].result[0] == 0xA5
 
 
-@pytest.mark.parametrize("per,d,ok", [(4.0, 3, True), (4.0, 4, False), (4.5, 4, False), (16.0, 15, True)])
+@pytest.mark.parametrize("per,d,ok", [(4.0, 4, True), (4.0, 5, False), (4.5, 5, False), (16.0, 15, True), (3.0, 4, False)])
 def test_ENG11_reject_delay_ge_spacing(per, d, ok):
     r = rig("SET lp3=1\n" + HANG, lane0(per=per, smp_dly=d))
     r.step(10)
@@ -131,7 +139,7 @@ def test_ENG12_drive_delay_data_only(d):
     assert r.at(a0).pad_out[DOUT] == want[0]
 
 
-@pytest.mark.parametrize("per,d,ok", [(8.0, 7, True), (8.0, 8, False)])
+@pytest.mark.parametrize("per,d,ok", [(8.0, 8, True), (8.0, 9, False)])
 def test_ENG12_reject_delay_ge_spacing(per, d, ok):
     r = rig("SET lp3=1\n" + HANG, lane0(per=per, drv_dly=d))
     r.step(10)
@@ -304,3 +312,14 @@ def test_TMR11_clk_follow_restarts_interval_at_rise(per):
     for i in range(7):
         rise = next(c for c in range(trail[i] + 1, lead[i + 1]) if seen[c] == 1)
         assert lead[i + 1] == rise + 2 + math.ceil(per), (i, per, rise, lead[i + 1])
+
+
+# req 0.2.6 (G0-5 finding S1): a delay may reach the next sample (drive) tick;
+# with the engine clock on those are two ticks apart.
+@pytest.mark.parametrize("per,d,ok", [(2.0, 4, True), (2.0, 5, False), (4.0, 8, True), (4.0, 9, False)])
+@pytest.mark.parametrize("which", ["smp_dly", "drv_dly"])
+def test_ENG11_ENG12_limit_with_engine_clock(per, d, ok, which):
+    r = rig("SET lp3=1\n" + HANG, lane0(per=per, clk_en=True, **{which: d}))
+    r.step(10)
+    assert r.recs[-1].cfg_err[0] is (not ok)
+    assert r.recs[-1].enable_r[0] is ok
