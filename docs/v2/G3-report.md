@@ -44,10 +44,10 @@ Host-link commands (HL-02, docs/isa.md v0.2 otherwise unchanged):
 | FIFO formal | `tk2_fifo.sby prove`, `cover` | **PASS, unbounded.** First in first out with a tracked entry (FIFO-01), FIFO-02, FIFO-03, FIFO-04 |
 | Trap bound (CON-09) | `tk2_core.sby prove` | **PASS.** New core property: the first X of a trapped thread is the handler, in v+1 or v+2 (≤ v+4). The lane half (cancel, idle at v+1) is the gate 1 lane proof and PIN-07; end to end in `test_CON09_*` under the g3 shadow |
 | Formal mutants | spot check | a FIFO that drops a push when full and popped, a drop that sets no OVERFLOW for T1, an IMEM write on the HI byte: all three fail their proofs |
-| Area and timing | `make synth-v2` (`tk2_chip`) | **392,642 µm², 74.6 %** of the usable 6x4 area (usable = 70 % placement utilisation, so about 52 % of the die); longest path 13.2 ns, slack 6.8 ns (target ≥ 5) |
+| Area and timing | `make synth-v2` (`tk2_chip`) | **392,642 µm², 56.0 %** of the usable 8x4 area (usable = 70 % placement utilisation, so about 39 % of the die; 74.6 % of the former 6x4); longest path 13.2 ns, slack 6.8 ns (target ≥ 5) |
 
 Area added by gate 3: configuration storage 35,298 µm², four FIFOs 29,276,
-host link 10,602 (command 8,617, byte 1,985), so 75,176 µm² (14.3 % of usable).
+host link 10,602 (command 8,617, byte 1,985), so 75,176 µm² (10.7 % of usable 8x4).
 
 Traceability: `docs/v2/g3-trace.md`, **0** gate 3 IDs without a named test or
 property. HL-04 is a review item (two modules).
@@ -92,5 +92,6 @@ All applied as described; each is easy to change.
   `tt_um_*` wrapper.
 - The SoC proof leaves the cluster free; the core-side FIFO rules (a disabled
   thread never touches its FIFOs, CORE-11) are in the core proof.
-- Area is 74.6 % of usable before place and route. If it gets tight in gate 4,
-  the DMEM latch array (about 3 %) is the next lever.
+- Area is 56.0 % of the usable 8x4 area before place and route (the chip moved
+  from 6x4 to 8x4 tiles on 18 Dec 2026). If it gets tight in gate 4, the DMEM
+  latch array (about 2 %) is the next lever.

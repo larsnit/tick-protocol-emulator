@@ -7,8 +7,8 @@ project:
   language:     "SystemVerilog"
   clock_hz:     50000000
 
-  # Jane Street protocol-emulator allocation (competition post, confirmed 6x4).
-  tiles: "6x4"
+  # Jane Street protocol-emulator allocation (8x4 since 18 Dec 2026; was 6x4).
+  tiles: "8x4"
 
   top_module:  "tt_um_larsnitschke_tick"
 

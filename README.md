@@ -34,7 +34,7 @@ ISA: [docs/isa.md](docs/isa.md). Datasheet page: [docs/info.md](docs/info.md).
 | RTL (one program context) | done — timer, tick queue, events/traps, MISS policies, engine clock (CPOL/CPHA), SPI host link |
 | Protocols on RTL | UART TX/RX, SPI controller (all 4 modes), SPI target, I2C controller, I2C target (read/write, NACK, START/STOP, clock stretching), WS2812, command dispatcher |
 | Verification | 61 model + 96 RTL tests; 3 000 random programs ISS ↔ RTL with 0 mismatches; formal proofs; gate-level simulation |
-| Tiny Tapeout harden (IHP sg13cmos5l, 6×4 tiles) | GDS builds; ~15.6k cells, 29 % utilisation; DRC/LVS clean |
+| Tiny Tapeout harden (IHP sg13cmos5l, 6×4 tiles, before the move to 8×4) | GDS builds; ~15.6k cells, 29 % utilisation; DRC/LVS clean |
 | Timing | 50 MHz at nominal conditions; ≈ 36 MHz guaranteed at the worst-case corner (see [Timing](#timing)) |
 | Second program context | not built on this chip (reserved in the ISA) |
 
@@ -226,7 +226,7 @@ test/requirements.txt    stub for Tiny Tapeout gl_test (hardcoded path)
 ## Building the chip
 
 Pushing triggers `.github/workflows/gds.yaml` (`tt-gds-action`,
-`ihp-sg13cmos5l`). Tiles: **6×4** (`info.yaml`). Top module:
+`ihp-sg13cmos5l`). Tiles: **8×4** (`info.yaml`). Top module:
 `tt_um_larsnitschke_tick`.
 
 ## Roadmap

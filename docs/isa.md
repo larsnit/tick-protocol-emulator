@@ -954,7 +954,7 @@ pattern ticks make ineffective.
 |---|---|
 | Measured: current RTL (one context, subset of the ISA, flip-flop instruction memory), generic Yosys cells | 6,466 |
 | v0.1 estimate for the full design (2 contexts, host link) | ~10–13k |
-| Budget on 6x4 | ~25k |
+| Budget on 8x4 | ~33k |
 
 Generic Yosys cells are not IHP cells; re-measure after mapping to the IHP
 library and after the second context is added.

@@ -30,10 +30,10 @@ LIB_URL = ("https://raw.githubusercontent.com/IHP-GmbH/IHP-Open-PDK/main/ihp-sg1
            "libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_slow_1p08V_125C.lib")
 CLK_NS = 20.0
 TARGET_SLACK_NS = 5.0
-# 6x4 tiles of ~202.08 x 154.98 um (TT IHP template), 70 % utilisation (SYS-07);
+# 8x4 tiles of ~202.08 x 154.98 um (TT IHP template), 70 % utilisation (SYS-07);
 # plan Q5: tk2_lanes gets at most 40 % of that.
 TILE_UM2 = 202.08 * 154.98
-USABLE_UM2 = 24 * TILE_UM2 * 0.70
+USABLE_UM2 = 32 * TILE_UM2 * 0.70
 LANES_BUDGET_UM2 = 0.40 * USABLE_UM2
 
 
@@ -118,14 +118,14 @@ def main(tops: list[str]) -> int:
         line = (f"{top:12s} cells {r['cells']:6d}  area {r['area_um2']:10.0f} um2  "
                 f"path {r['path_ns']:6.2f} ns  slack {r['slack_ns']:6.2f} ns")
         if top in ("tk2_cluster", "tk2_chip"):
-            line += f"  ({100 * r['area_um2'] / USABLE_UM2:.1f} % of usable 6x4)"
+            line += f"  ({100 * r['area_um2'] / USABLE_UM2:.1f} % of usable 8x4)"
         if top == "tk2_chip":
-            ok &= r["area_um2"] <= USABLE_UM2       # SYS-07: fits 6x4 at 70 % utilisation
+            ok &= r["area_um2"] <= USABLE_UM2       # SYS-07: fits 8x4 at 70 % utilisation
         if top == "tk2_core_sta":
             line += "  (CORE-14: X stage <= 12 ns)"
             ok &= r["path_ns"] <= 12.0
         if top == "tk2_lanes":
-            line += f"  ({100 * r['area_um2'] / USABLE_UM2:.1f} % of usable 6x4; budget 40 %)"
+            line += f"  ({100 * r['area_um2'] / USABLE_UM2:.1f} % of usable 8x4; budget 40 %)"
             ok &= r["area_um2"] <= LANES_BUDGET_UM2
         ok &= not (r["slack_ns"] < TARGET_SLACK_NS)
         print(line)

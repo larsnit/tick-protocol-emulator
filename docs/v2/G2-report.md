@@ -29,7 +29,7 @@ read register always holds the word at the slot thread's PC.
 | Memory unit test | `verification/rtl2/test_mem_units.py` | IMEM flip-flop and latch arrays equal a reference model in every cycle over 20,000 random cycles, with a reset in the middle (IMEM-01/05/06, DMEM-01/02/04/05). The testbench fails on a broken IMEM |
 | Gate 1 proofs, re-run | `make formal-v2` | all PASS (see below) |
 | CORE-14, X stage | `make synth-v2` (`tk2_core_sta`) | **4.45 ns** at the slow corner (requirement ≤ 12 ns), pre-layout |
-| Cluster area and timing | `make synth-v2` (`tk2_cluster`) | 312,669 µm², **59.4 %** of the usable 6x4 area; longest path 12.7 ns (in the lane), slack 7.3 ns |
+| Cluster area and timing | `make synth-v2` (`tk2_cluster`) | 312,669 µm², **44.6 %** of the usable 8x4 area (59.4 % of the former 6x4); longest path 12.7 ns (in the lane), slack 7.3 ns |
 
 Traceability: `docs/v2/g2-trace.md`, 0 gate 2 IDs without a named test or
 property. IMEM-02/03/04 and DMEM-03 are host-link behaviour and are verified
@@ -47,14 +47,14 @@ in gate 3; DMEM-06 is the ISA doc convention (gate 5 demos).
   `test_CORE13_G2Q1_illegal_encodings_run_as_reserved` (fails on the old ISS).
   Suggest adding this sentence to CORE-13.
 - **G2-Q2, IMEM as a latch array.** As flip-flops the IMEM alone is 167,755
-  µm² (32 % of the usable area); as a latch array (IMEM-06) it is 94,455 µm²
-  (18 %). The cluster uses the latch array; the unit test shows both behave
+  µm² (23.9 % of the usable 8x4 area); as a latch array (IMEM-06) it is 94,455 µm²
+  (13.5 %). The cluster uses the latch array; the unit test shows both behave
   the same in every cycle. It is the only place where `clk` reaches a data path
   (the latch enable), allowed by SYS-02's IMEM-06 exception, and it needs a
-  hold check in gate 4. Area budget so far: lanes 27 %, IMEM 18 %, DMEM 7 %,
-  core 7 %, total 59 %. Gate 3 adds configuration storage (512 bits), four
-  8-deep FIFOs and the host link, roughly 10 %, which leaves little room under
-  70 %. If it gets tight, DMEM can also become a latch array (about 3 % saved).
+  hold check in gate 4. Area budget so far (of the usable 8x4 area): lanes 20.6 %, IMEM 13.5 %, DMEM
+  5.5 %, core 4.9 %, total 44.6 %. Gate 3 adds configuration storage (512 bits),
+  four 8-deep FIFOs and the host link (measured in gate 3: 10.7 %). If it gets
+  tight, DMEM can also become a latch array (about 2 % saved).
 
 ## Harness changes
 
