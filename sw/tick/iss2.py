@@ -419,7 +419,7 @@ class Core:
         op = d["op"]
         next_pc = (th.pc + 1) & 0x7F
 
-        if d.get("reserved") or not isinstance(op, Op):
+        if d.get("reserved") or not isinstance(op, Op) or self._illegal(d):
             th.ill = True
             th.pc = next_pc
             return
@@ -456,8 +456,6 @@ class Core:
         if op == Op.WAIT:
             if d["q"]:
                 # Q-12: WAIT.Q posts an event-wait queue entry; the thread does not sleep.
-                if d["evmask"] & TICK_BIT:
-                    raise ValueError("WAIT.Q with TICK in the mask is illegal (ISA-03)")
                 if cur.lanes[t].credit < 1:
                     return  # CORE-05/06 stall
                 nxt.issued[t] = LaneReq(
@@ -466,8 +464,6 @@ class Core:
                 th.pc = next_pc
                 return
             tick_wait = bool(d["evmask"] & TICK_BIT)
-            if tick_wait and d["tc"] in (int(WaitTc.REARM), int(WaitTc.IDLE)):
-                raise ValueError("WAIT with TICK and tc=rearm/idle is illegal")
             if tick_wait and cur.lanes[t].credit < 1:
                 return  # CORE-05/06 stall: a tick-WAIT is a queue entry
             nxt.issued[t] = LaneReq(
@@ -642,6 +638,23 @@ class Core:
 
         th.ill = True
         th.pc = next_pc
+
+    @staticmethod
+    def _illegal(d: dict) -> bool:
+        """Encodings of a defined opcode that the assembler never emits (ISA-03,
+        open question G2-Q1): executed like a reserved opcode (CORE-13), so
+        that no illegal request ever reaches a lane (lane_assume A5)."""
+        op = d["op"]
+        if op == Op.WAIT:
+            tick = bool(d["evmask"] & TICK_BIT)
+            if d["q"]:
+                return tick  # WAIT.Q with TICK in the mask
+            return tick and d["tc"] in (int(WaitTc.REARM), int(WaitTc.IDLE))
+        if op == Op.XFER:
+            if d["mode"] == 3:
+                return True
+            return d["mode"] != int(XferMode.IN) and d["n"] > 8
+        return False
 
     def _logical_in(self, cur: ChipView, t: int, lp: int) -> int:
         cfg = cur.cfg.threads[t]

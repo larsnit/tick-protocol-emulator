@@ -101,4 +101,37 @@ package tk2_pkg;
     logic [1:0]  credit;
   } lane_out_t;
 
+  // ------------------------------------------------------------------------
+  // Core (gate 2, §4 CORE-01)
+  // ------------------------------------------------------------------------
+  localparam int IMEM_WORDS = 128;  // §2
+  localparam int DMEM_BYTES = 64;   // §2
+  localparam logic [7:0] ID_V2 = 8'h39;
+
+  // Wait reasons (ISS ThreadState.wait_reason)
+  localparam logic [2:0] WR_NONE      = 3'd0;
+  localparam logic [2:0] WR_FIFO_PULL = 3'd1;
+  localparam logic [2:0] WR_FIFO_PUSH = 3'd2;
+  localparam logic [2:0] WR_MFS_RX    = 3'd3;
+  localparam logic [2:0] WR_LANE      = 3'd4;
+
+  // Per-thread architectural state (CORE-01) plus the sticky error bits the
+  // core owns (UNDER, MAP, CFG, ILL) and the TIME_H latch (TMR-08).
+  typedef struct packed {
+    logic [7:0]      time_latch;
+    logic            ill;
+    logic            cfg_err;
+    logic            map_err;
+    logic            under;
+    logic            lane_in;    // lane wait is for IN.T (else WAIT)
+    logic [2:0]      wreason;    // WR_*; WR_NONE = not waiting
+    logic [4:0]      evf;
+    logic            cmd;
+    logic            last;
+    logic            c;
+    logic            z;
+    logic [3:0][7:0] regs;
+    logic [6:0]      pc;
+  } thread_st_t;
+
 endpackage

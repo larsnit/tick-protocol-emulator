@@ -9,7 +9,7 @@ import pytest
 
 from tick.assembler import Image, link_threads
 from tick.cfg2 import LINKERR_OVERFLOW
-from tick.isa import HOST_FIFO_DEPTH, JmpCond, PinMode, encode_jmp
+from tick.isa import HOST_FIFO_DEPTH, JmpCond, PinMode, encode_jmp, encode_wait
 from tick.iss2 import Chip, N_PINS
 
 from conftest import boot, make_cfg, ones, visible_in_cycle
@@ -500,6 +500,29 @@ def test_CORE13_reserved_opcode_sets_ill():
     for _ in range(6):
         chip.step(ones())
     assert chip.core.threads[0].ill
+
+
+@pytest.mark.parametrize("word", [
+    encode_wait(0, 0x11, q=True),      # WAIT.Q with TICK in the mask (ISA-03)
+    encode_wait(1, 0x10),              # tick-WAIT with rearm
+    encode_wait(3, 0x10),              # tick-WAIT with idle
+    (6 << 12) | (3 << 4),              # XFER mode 3
+    (6 << 12) | (8 << 6),              # XFER out with n = 9
+])
+def test_CORE13_G2Q1_illegal_encodings_run_as_reserved(word):
+    """G2-Q1: an encoding of a defined opcode that the assembler never emits
+    executes like a reserved opcode (NOP + sticky ERR.ILL) and sends nothing
+    to the lane, so the core keeps the lane's input contract (lane_assume A5)."""
+    img = Image(words=[word, encode_jmp(JmpCond.AL, 1)], symbols={"t0_start": 0})
+    chip = Chip(img, make_cfg(start0=0))
+    boot(chip, enable=(True, False), settle=3)
+    seen = []
+    for _ in range(6):
+        chip.step(ones())
+        seen.append(chip.core.issued[0])
+    assert chip.core.threads[0].ill
+    assert all(r is None for r in seen)
+    assert not chip.core.threads[0].waiting
 
 
 def test_CORE04_jmp_he():

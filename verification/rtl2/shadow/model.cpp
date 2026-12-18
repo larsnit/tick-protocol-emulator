@@ -4,6 +4,9 @@
 #include <cstring>
 #include "Vshadow_top.h"
 #include "verilated.h"
+#ifdef SHADOW_MEM
+#include "Vshadow_top___024root.h"
+#endif
 
 namespace {
 struct Inst {
@@ -14,8 +17,21 @@ struct Inst {
   int bad_bit = -1;
   long bad_cycle = -1;
   long cycle = 0;
-  Inst() { top = new Vshadow_top(&ctx); }
-  ~Inst() { top->final(); delete top; }
+  // Verilator keeps a per-thread "current context" pointer that scope
+  // registration and teardown use (VerilatedScope ctor/dtor). With several
+  // instances in one process it must point at this instance's context
+  // whenever a model is built or destroyed, or it may name a context that
+  // was already freed.
+  Inst() {
+    Verilated::threadContextp(&ctx);
+    top = new Vshadow_top(&ctx);
+  }
+  ~Inst() {
+    Verilated::threadContextp(&ctx);
+    top->final();
+    delete top;
+    top = nullptr;
+  }
 };
 
 template <typename W>
@@ -70,6 +86,29 @@ void tk2_corrupt(void* h, int bit, long cycle) {
   p->bad_cycle = cycle;
 }
 // One rising edge with the inputs last applied, then clock low again.
+#ifdef SHADOW_MEM
+// Gate 2: backdoor access to the IMEM / DMEM arrays (the host link that
+// writes them is gate 3). Settles combinational logic after a write.
+#define IMEM_ARR(p) (p)->top->rootp->shadow_top__DOT__u_dut__DOT__u_imem__DOT__mem
+#define DMEM_ARR(p) (p)->top->rootp->shadow_top__DOT__u_dut__DOT__u_dmem__DOT__mem
+void tk2_imem_write(void* h, int addr, int v) {
+  Inst* p = static_cast<Inst*>(h);
+  IMEM_ARR(p)[addr & 127] = uint16_t(v);
+  p->top->eval();
+}
+int tk2_imem_read(void* h, int addr) {
+  return IMEM_ARR(static_cast<Inst*>(h))[addr & 127];
+}
+void tk2_dmem_write(void* h, int addr, int v) {
+  Inst* p = static_cast<Inst*>(h);
+  DMEM_ARR(p)[addr & 63] = uint8_t(v);
+  p->top->eval();
+}
+void tk2_dmem_read_all(void* h, uint8_t* dst) {
+  Inst* p = static_cast<Inst*>(h);
+  for (int i = 0; i < 64; i++) dst[i] = DMEM_ARR(p)[i];
+}
+#endif
 void tk2_clock(void* h) {
   Inst* p = static_cast<Inst*>(h);
   p->top->clk = 1;

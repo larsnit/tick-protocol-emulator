@@ -102,7 +102,7 @@ clean:
 	find $(REPO) -type d -name .pytest_cache -exec rm -rf {} + 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
-# Tick v2, gate 1 (src/v2): lint, shadow lockstep, formal, synthesis + STA
+# Tick v2, gates 1-2 (src/v2): lint, shadow lockstep, formal, synthesis + STA
 # Needs Yosys with the slang plugin (OSS CAD Suite 2026-12-01 or later): the
 # built-in read_verilog -sv mis-inlines nested tasks in tk2_lane.
 # ---------------------------------------------------------------------------
@@ -116,20 +116,22 @@ V2_LINT := -Wall -Wno-DECLFILENAME -Wno-IMPORTSTAR -Wno-UNUSEDPARAM
 lint-v2:
 	@for t in $(V2_TOPS); do echo "=== verilator lint $$t"; \
 		verilator --lint-only $(V2_LINT) --top-module $$t $(V2_SRC) || exit 1; done
-	@echo "=== yosys (slang frontend) check -assert (tk2_lanes)"
-	@yosys -m slang -q -p "read_slang $(V2_SRC) --top tk2_lanes; hierarchy -check -top tk2_lanes; proc; check -assert"
+	@for t in tk2_lanes tk2_cluster; do echo "=== yosys (slang frontend) check -assert ($$t)"; \
+		yosys -m slang -q -p "read_slang $(V2_SRC) --top $$t; hierarchy -check -top $$t; proc; check -assert" || exit 1; done
 
 # Harness self-tests (VER-04).
 test-rtl2:
 	cd $(REPO) && $(PYTHON) -m pytest verification/rtl2 -q
 
-# Every gate-0 model test with the RTL lanes as a shadow (summary at the end).
+# Every gate-0 model test with the RTL cluster (core, IMEM, DMEM, lanes) as a
+# shadow (summary at the end). TICK_SHADOW=g1 compares the lanes alone.
 test-shadow:
 	cd $(REPO) && $(PYTHON) -m pytest -p rtl2.shadow.plugin verification/model2 -q
 
 formal-v2:
 	cd $(REPO)/verification/formal2 && sby -f tk2_timer.sby bmc && sby -f tk2_pins.sby prove && \
-		sby -f tk2_lane.sby bmc && sby -f tk2_lane.sby cover
+		sby -f tk2_lane.sby bmc && sby -f tk2_lane.sby cover && \
+		sby -f tk2_core.sby prove && sby -f tk2_core.sby cover
 
 mutate-v2:
 	cd $(REPO) && $(PYTHON) verification/formal2/mutate.py

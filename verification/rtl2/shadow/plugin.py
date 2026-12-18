@@ -23,7 +23,9 @@ _results: dict[str, dict] = {}
 
 
 def pytest_configure(config):
-    shadow.install()
+    # TICK_SHADOW=g1: lanes only, requests from the ISS core; g2 (default):
+    # core + IMEM + DMEM + lanes (gate 2).
+    shadow.install(os.environ.get("TICK_SHADOW", "g2"))
 
 
 def pytest_unconfigure(config):
@@ -60,7 +62,7 @@ def pytest_terminal_summary(terminalreporter):
     none = [k for k, r in _results.items() if not r["compared_cycles"]]
     fields = Counter(f.rsplit("_t", 1)[0] for k in mism for f in _results[k]["mismatch_fields"])
     tr = terminalreporter
-    tr.section("RTL shadow (gate 1)")
+    tr.section(f"RTL shadow ({shadow._level})")
     tr.write_line(f"clean: {len(clean)}   mismatched: {len(mism)}   not compared: {len(none)}")
     tr.write_line(f"cycles compared: {sum(r['compared_cycles'] for r in _results.values())}")
     if fields:

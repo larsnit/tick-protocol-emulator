@@ -33,7 +33,7 @@ class Mutant:
     jobs: list[str]    # SBY files (task "bmc" or "prove") expected to fail
 
 
-L, P = ["tk2_lane.sby"], ["tk2_pins.sby"]
+L, P, C = ["tk2_lane.sby"], ["tk2_pins.sby"], ["tk2_core.sby"]
 MUTANTS: list[Mutant] = [
     Mutant("stranded post", "tk2_lane.sv",
            "      n.inp = e;\n    end\n    x_fresh", "    end\n    x_fresh", L),
@@ -62,6 +62,30 @@ MUTANTS: list[Mutant] = [
     Mutant("in-job leaves open-drain DOUT driven low", "tk2_lane.sv",
            "out_bit = (j.mode == 2'd1) | ", "out_bit = 1'b0 | ", L),
 ]
+# Gate 2: core mutants against the unbounded core proof (tk2_core.sby prove).
+MUTANTS += [
+    Mutant("core: timed SET issued with no credit", "tk2_core.sv",
+           "if (imem_rdata[11] && ln.credit == 2'd0) stall = 1'b1;  // CORE-05/06",
+           "if (1'b0) stall = 1'b1;  // MUTANT", C),
+    Mutant("core: trap does not squash the X of thread 0", "tk2_core.sv",
+           "        if (!slot) squash = 1'b1;\n", "", C),
+    Mutant("core: fetch uses the slot thread's own next PC", "tk2_core.sv",
+           "assign imem_raddr = q_par ? n0.pc : n1.pc;", "assign imem_raddr = q_par ? n1.pc : n0.pc;", C),
+    Mutant("core: a disabled thread executes", "tk2_core.sv",
+           "if (!squash && q_en[slot]) begin", "if (!squash) begin", C),
+    Mutant("core: lane wake missed in the slot", "tk2_core.sv",
+           "WR_LANE: if (ln.wake) begin", "WR_LANE: if (ln.wake && ln.tick) begin", C),
+    Mutant("core: LDM/STM base register from the wrong field", "tk2_core.sv",
+           "qs_regs[imem_rdata[8:7]]", "qs_regs[imem_rdata[10:9]]", C),
+    Mutant("core: enable edge does not load START_PC", "tk2_core.sv",
+           "    r.pc = pc0;\n", "    r.pc = 7'd0;\n", C),
+    Mutant("core: PULL on an empty FIFO pops", "tk2_core.sv",
+           "              if (h_empty) begin\n", "              if (h_empty && 1'b0) begin\n", C),
+    Mutant("core: SIG goes to the sender", "tk2_core.sv",
+           "n_sig[~slot] = 1'b1;", "n_sig[slot] = 1'b1;", C),
+    Mutant("core: tick-WAIT with rearm reaches the lane", "tk2_core.sv",
+           "(imem_rdata[4] || imem_rdata[10])", "imem_rdata[4]", C),
+]
 # Mutant runs use a shorter lane depth; a killed mutant fails within it.
 MUTANT_DEPTH = {"tk2_lane.sby": 12}
 
@@ -88,7 +112,7 @@ def run_job(sby: str, src: Path, task: str = "") -> bool:
         if sby in MUTANT_DEPTH:
             text = re.sub(r"(bmc: depth) \d+", rf"\1 {MUTANT_DEPTH[sby]}", text)
         (work / sby).write_text(text)
-        task = task or ("prove" if sby == "tk2_pins.sby" else "bmc")
+        task = task or ("prove" if sby in ("tk2_pins.sby", "tk2_core.sby") else "bmc")
         r = subprocess.run(["sby", "-f", sby, task], cwd=work, capture_output=True, text=True)
         if r.returncode != 0 and "DONE (FAIL" not in r.stdout:
             raise SystemExit(f"{sby}: not a proof failure (tool error?)\n{r.stdout[-2000:]}")

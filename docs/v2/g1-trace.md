@@ -7,7 +7,7 @@ Random-program lockstep (`verification/rtl2/test_random_lockstep.py`) covers all
 |---|---|---|---|---|
 | CON-03 (M) | Tick order, the headline property | 3: test_TMR04_no_stop_and_start_same_cycle, test_CON03_ticks_in_acceptance_order, test_CON03_never_tick_le_accept | tk2_lane_props.sv | – |
 | CON-04 (M) | Output | 1: test_CON04_LOUT | tk2_pins_props.sv | tk2_lane.sv, tk2_pins.sv |
-| CON-05 (M) | Input | 3: test_CON05_input_latency, test_CON05_seen_by_IN, test_ENG04_modes_all_cpol_cpha_in | – | tk2_lane.sv |
+| CON-05 (M) | Input | 3: test_CON05_input_latency, test_CON05_seen_by_IN, test_ENG04_modes_all_cpol_cpha_in | – | tk2_core.sv, tk2_lane.sv |
 | CON-06 (M) | Own output | 2: test_CON06_own_readback, test_CON06_seen_by_IN | – | – |
 | CON-10 (M) | Re-arm | 2: test_ISS01_no_unlisted_exceptions, test_CON10_rearm_in_v | tk2_lane_props.sv | tk2_lane.sv, tk2_timer.sv |
 | CON-11 (M) | MISS | 3: test_Q06_invariants, test_CON11_miss_iff_running_and_dry, test_CON11_no_miss_on_pin_ticks_before_any_request | tk2_lane_props.sv | tk2_lane.sv |
@@ -15,7 +15,7 @@ Random-program lockstep (`verification/rtl2/test_random_lockstep.py`) covers all
 | LANE-01 (M) |  | 2: test_EV09_host_events_own_fifo, test_LANE01_lanes_independent | – | tk2_lane.sv |
 | LANE-02 (M) |  | – | – | – |
 | LANE-03 (M) |  | – | – | – |
-| LANE-04 (M) | Interface | – | lane_assume.sv | tk2_lane.sv, tk2_pkg.sv |
+| LANE-04 (M) | Interface | – | lane_assume.sv | tk2_core.sv, tk2_lane.sv, tk2_pkg.sv |
 | LANE-05 (C) |  | – | – | – |
 | TMR-01 (M) |  | – | tk2_timer_props.sv | tk2_pkg.sv, tk2_timer.sv |
 | TMR-02 (M) |  | 1: test_TMR02_spacing_fractional_per | tk2_timer_props.sv | – |
@@ -23,7 +23,7 @@ Random-program lockstep (`verification/rtl2/test_random_lockstep.py`) covers all
 | TMR-04 (M) |  | 3: test_TMR04_no_stop_and_start_same_cycle, test_TMR04_tick_wait_stop_with_pending_event, test_Q15_waitq_behind_waitq_never_starts_timer | tk2_lane_props.sv, tk2_timer_props.sv | tk2_lane.sv |
 | TMR-05 (M) |  | – | – | tk2_lane.sv, tk2_timer.sv |
 | TMR-06 (M) |  | 3: test_ISS01_no_unlisted_exceptions, test_Q10_cancelled_request_never_starts_timer, test_TMR06_pin_tick_in_visible_cycle | – | tk2_lane.sv |
-| TMR-08 (M) |  | – | tk2_timer_props.sv | tk2_timer.sv |
+| TMR-08 (M) |  | – | tk2_timer_props.sv | tk2_core.sv, tk2_pkg.sv, tk2_timer.sv |
 | TMR-09 (M) |  | – | – | tk2_lane.sv |
 | TMR-11 (S) | Clock-follow (P4) | 5: test_Q17_late_job_keeps_drv_dly_after_its_tick, test_TMR11_clk_follow_slow_rise, test_TMR11_clk_follow_target_stretch … | tk2_lane_props.sv | tk2_lane.sv, tk2_timer.sv |
 | TMR-10 (M) |  | – | – | – |
@@ -32,13 +32,13 @@ Random-program lockstep (`verification/rtl2/test_random_lockstep.py`) covers all
 | Q-03 (M) |  | – | – | – |
 | Q-04 (M) |  | 2: test_TMR04_no_stop_and_start_same_cycle, test_Q04_no_lost_ticks | tk2_lane_props.sv | – |
 | Q-05 (M) |  | 4: test_ISS01_no_unlisted_exceptions, test_TMR04_no_stop_and_start_same_cycle, test_Q05_no_gap_back_to_back_set … | tk2_lane_props.sv | tk2_lane.sv |
-| Q-06 (M) |  | 2: test_TMR04_no_stop_and_start_same_cycle, test_Q06_invariants | tk2_lane_props.sv | – |
+| Q-06 (M) |  | 2: test_TMR04_no_stop_and_start_same_cycle, test_Q06_invariants | tk2_core_props.sv, tk2_lane_props.sv | – |
 | Q-07 (M) |  | 3: test_Q06_invariants, test_Q07_flag_keeps_running, test_Q07_trap_cancels_and_idles_in_v_plus_1 | tk2_lane_props.sv | – |
 | Q-08 (M) | Dry point (rewritten in 0.2) | 7: test_ISS01_no_unlisted_exceptions, test_Q06_invariants, test_Q08_dry_point_no_engclk_default … | tk2_lane_props.sv | tk2_lane.sv |
 | Q-09 (M) |  | 4: test_ISS01_no_unlisted_exceptions, test_PIN09_stretch_only_own_clk, test_Q09_tick_wait_event_first … | tk2_lane_props.sv | tk2_lane.sv |
 | Q-10 (M) |  | 4: test_Q09_tick_and_event_same_cycle, test_Q10_cancel_beats_accept, test_Q10_cancelled_request_never_starts_timer … | tk2_lane_props.sv | tk2_lane.sv |
 | Q-11 (M) |  | – | – | – |
-| Q-12 (M) | WAIT.Q entry (P1) | 1: test_Q12_no_tick_consumed_no_miss_while_waitq_active | tk2_lane_props.sv | tk2_lane.sv |
+| Q-12 (M) | WAIT.Q entry (P1) | 1: test_Q12_no_tick_consumed_no_miss_while_waitq_active | tk2_lane_props.sv | tk2_core.sv, tk2_lane.sv |
 | Q-13 (M) |  | 4: test_Q13_waitq_ignores_stale_latched_edge, test_Q13_waitq_completes_on_fresh_edge_only_after_activation, test_Q13_waitq_does_not_clear_latched_flag … | tk2_lane_props.sv | tk2_lane.sv |
 | Q-14 (M) |  | 2: test_ISS01_no_unlisted_exceptions, test_Q14_next_entry_active_in_v | – | tk2_lane.sv |
 | Q-15 (M) |  | 7: test_Q14_next_entry_active_in_v, test_Q15_rearm, test_Q15_idle … | tk2_lane_props.sv | tk2_lane.sv |
@@ -67,11 +67,11 @@ Random-program lockstep (`verification/rtl2/test_random_lockstep.py`) covers all
 | EV-07 (M) |  (traps to the core: gate 3) | 4: test_CON08_wake_bound, test_EV07_enable_edge_suppresses_pin_traps_one_cycle, test_EV07_host_traps_not_suppressed … | – | tk2_lane.sv |
 | EV-08 (M) |  | 3: test_EV07_edge_history_and_pending_from_enable, test_EV08_evf_is_mask_and_visible, test_CON10_rearm_in_v | – | – |
 | EV-09 (M) |  | 2: test_EV07_edge_history_and_pending_from_enable, test_EV09_host_events_own_fifo | – | – |
-| PIN-01 (M) |  | 1: test_PIN01_sync_reset_1_not_touched_by_run | tk2_pins_props.sv | tk2_pins.sv |
+| PIN-01 (M) |  | 1: test_PIN01_sync_reset_1_not_touched_by_run | tk2_pins_props.sv | tk2_core.sv, tk2_pins.sv |
 | PIN-02 (M) |  | – | tk2_pins_props.sv | tk2_pins.sv |
 | PIN-03 (M) |  | – | tk2_pins_props.sv | tk2_pins.sv |
 | PIN-04 (M) |  | – | tk2_pins_props.sv | tk2_lane.sv |
-| PIN-05 (M) |  | 2: test_PIN05_conflicts, test_PIN05_opendrain_wired_and_no_error | tk2_pins_props.sv | tk2_pins.sv |
+| PIN-05 (M) |  | 2: test_PIN05_conflicts, test_PIN05_opendrain_wired_and_no_error | tk2_pins_props.sv | tk2_core.sv, tk2_pins.sv |
 | PIN-06 (M) |  | 1: test_PIN06_oe_off_when_disabled_or_not_run | tk2_pins_props.sv | tk2_lane.sv |
 | PIN-07 (M) |  | 2: test_PIN07_idle_drive_after_enable, test_Q07_trap_cancels_and_idles_in_v_plus_1 | – | tk2_lane.sv |
 | PIN-08 (S) |  | 2: test_PIN08_oe_gate_follows_level_event, test_PIN08_reject_edge_event | tk2_pins_props.sv | tk2_cfgcheck.sv, tk2_lane.sv, tk2_pins.sv |

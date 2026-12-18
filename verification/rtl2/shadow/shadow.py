@@ -204,6 +204,7 @@ class Shadow:
 # ---------------------------------------------------------------------------
 
 _live: list = []  # strong refs: a test's chips are checked after it returns
+_level = "g1"
 _orig_init = iss2.Chip.__init__
 _orig_step = iss2.Chip.step
 _installed = False
@@ -211,7 +212,12 @@ _installed = False
 
 def _init(self, *a, **kw):
     _orig_init(self, *a, **kw)
-    self._shadow = Shadow()
+    if _level == "g2":
+        from .shadow2 import Shadow2
+
+        self._shadow = Shadow2()
+    else:
+        self._shadow = Shadow()
     _live.append(self)
 
 
@@ -222,8 +228,10 @@ def _step(self, pad_in):
     return _orig_step(self, pad_in)
 
 
-def install() -> None:
-    global _installed
+def install(level: str = "g1") -> None:
+    """Hook every iss2.Chip; level g1 = lanes only (layout.py), g2 = cluster (layout2.py)."""
+    global _installed, _level
+    _level = level
     if not _installed:
         iss2.Chip.__init__ = _init
         iss2.Chip.step = _step
@@ -244,7 +252,9 @@ def finish_all() -> list[tuple["iss2.Chip", Shadow]]:
     res = []
     for chip in list(_live):
         sh = chip._shadow
-        if sh.mismatch is None and sh.compared:
+        if hasattr(sh, "final"):
+            sh.final(chip)
+        elif sh.mismatch is None and sh.compared:
             ins = iss_inputs(chip, [1] * N_PINS)
             sh.rtl.set_inputs(ins)
             diffs = compare_fields(iss_outputs(chip), sh.rtl.outputs())

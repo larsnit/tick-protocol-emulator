@@ -96,11 +96,11 @@ jobs:
       - name: Synthesis, area, pre-layout timing (VER-08)
         run: make synth-v2
 
-      - name: Formal (timer BMC, pins proof, lane BMC + covers)
+      - name: Formal (timer BMC, pins proof, lane BMC + covers, core proof + covers)
         run: make formal-v2
 
-      - name: Mutation (VER-03, the 10 mutants are killed)
+      - name: Mutation (VER-03 lane mutants and the gate-2 core mutants are killed)
         run: make mutate-v2
 
-      - name: Shadow lockstep over the model tests
+      - name: Shadow lockstep over the model tests (core + IMEM + DMEM + lanes)
         run: make test-shadow

@@ -1,6 +1,10 @@
-"""Gate-1 synthesis, area and pre-layout timing for src/v2 (SYS-08, VER-08, Q4/Q5).
+"""Synthesis, area and pre-layout timing for src/v2 (SYS-08, VER-08, Q4/Q5, CORE-14).
 
-    python scripts/v2/synth_sta.py [TOP ...]        default: tk2_timer tk2_pins tk2_lanes
+    python scripts/v2/synth_sta.py [TOP ...]
+    default: tk2_timer tk2_pins tk2_lanes tk2_core_sta tk2_cluster
+
+tk2_core_sta (scripts/v2/tk2_core_sta.sv) is a timing wrapper: core + DMEM
+with registered inputs and outputs, for the CORE-14 X-stage path.
 
 Per top: Yosys synth onto the IHP sg13g2 cells (slow corner liberty), latch
 check (SYS-02: no inferred latches), cell area, and the longest
@@ -46,7 +50,8 @@ def liberty() -> Path:
 
 def sources() -> list[Path]:
     d = REPO / "src" / "v2"
-    return [d / "tk2_pkg.sv"] + sorted(p for p in d.glob("*.sv") if p.name != "tk2_pkg.sv")
+    return ([d / "tk2_pkg.sv"] + sorted(p for p in d.glob("*.sv") if p.name != "tk2_pkg.sv")
+            + [REPO / "scripts" / "v2" / "tk2_core_sta.sv"])  # CORE-14 timing wrapper
 
 
 def run(top: str) -> dict:
@@ -54,12 +59,19 @@ def run(top: str) -> dict:
     out = BUILD / top
     out.mkdir(parents=True, exist_ok=True)
     srcs = " ".join(str(s) for s in sources())
+    # SYS-02: no inferred latches, except the IMEM latch array (IMEM-06, G2-Q2).
+    if top in ("tk2_cluster", "tk2_chip"):
+        # slang flattens: the IMEM array bits are the only latches.
+        latch_check = ("select -assert-none t:$adlatch t:$dlatchsr\n"
+                       "select -assert-count 2048 t:$dlatch")
+    else:
+        latch_check = "select -assert-none t:$dlatch t:$adlatch t:$dlatchsr"
     ys = f"""
 read_slang {srcs} --top {top}
 hierarchy -check -top {top}
 proc
 check -assert
-select -assert-none t:$dlatch t:$adlatch t:$dlatchsr
+{latch_check}
 synth -top {top} -flatten
 design -save mapped
 async2sync
@@ -105,6 +117,11 @@ def main(tops: list[str]) -> int:
         r = run(top)
         line = (f"{top:12s} cells {r['cells']:6d}  area {r['area_um2']:10.0f} um2  "
                 f"path {r['path_ns']:6.2f} ns  slack {r['slack_ns']:6.2f} ns")
+        if top == "tk2_cluster":
+            line += f"  ({100 * r['area_um2'] / USABLE_UM2:.1f} % of usable 6x4)"
+        if top == "tk2_core_sta":
+            line += "  (CORE-14: X stage <= 12 ns)"
+            ok &= r["path_ns"] <= 12.0
         if top == "tk2_lanes":
             line += f"  ({100 * r['area_um2'] / USABLE_UM2:.1f} % of usable 6x4; budget 40 %)"
             ok &= r["area_um2"] <= LANES_BUDGET_UM2
@@ -114,4 +131,5 @@ def main(tops: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:] or ["tk2_timer", "tk2_pins", "tk2_lanes"]))
+    sys.exit(main(sys.argv[1:] or ["tk2_timer", "tk2_pins", "tk2_lanes", "tk2_core_sta",
+                                   "tk2_cluster"]))
