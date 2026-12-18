@@ -274,3 +274,16 @@ def test_Q13_waitq_promoted_on_tick_ignores_edge_in_that_cycle():
     r = rig(src, cfg({"kind": FALL, "pin": 1}), ext=edges(p1=T - 1))
     r.step(60)
     assert log_cycles(r, "waitq") == [T + 1]
+
+
+def test_Q15_waitq_behind_waitq_never_starts_timer():
+    """G1-5 formal finding (TMR-04): WAIT.Q (tc 00) completes with the timer
+    stopped and the next entry is a WAIT.Q ..., idle. Q-15: the new WAIT.Q stops
+    the timer as it becomes active, and nothing behind a WAIT.Q starts it, so
+    the timer stays stopped (it was a start and a stop in the same cycle)."""
+    src = "WAIT.Q ev0\n WAIT.Q ev1, idle\n" + HANG
+    M = 40
+    r = rig(src, cfg({"kind": FALL, "pin": 1}, {"kind": FALL, "pin": 2}), ext=edges(p1=M))
+    r.step(M + 30)
+    assert log_cycles(r, "waitq"), "precondition: the first WAIT.Q completed"
+    assert not any(rec.running[0] for rec in r.recs)

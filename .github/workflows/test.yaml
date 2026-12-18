@@ -96,12 +96,11 @@ jobs:
       - name: Synthesis, area, pre-layout timing (VER-08)
         run: make synth-v2
 
-      # Until gate 1 closes, these report progress; they must not be relaxed
-      # once their milestone is done (G1-5 removes continue-on-error).
-      - name: Formal (lane properties)
-        continue-on-error: true
+      - name: Formal (timer BMC, pins proof, lane BMC + covers)
         run: make formal-v2
 
+      - name: Mutation (VER-03, the 10 mutants are killed)
+        run: make mutate-v2
+
       - name: Shadow lockstep over the model tests
-        continue-on-error: true
         run: make test-shadow

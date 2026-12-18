@@ -387,3 +387,17 @@ def test_EV02_qualified_fall_needs_qualifier_high(qual, fires):
     r.step(60)
     done = [rec.cycle for rec in r.recs if rec.complete[0]]
     assert done == ([M + 2] if fires else [])
+
+
+def test_EV05_trap_and_wait_same_cycle_lose_no_edge():
+    """G1-Q2 (G1-5 formal finding): ev0 (latched) completes a WAIT in the same
+    cycle in which ev1 traps. The trap wins and clears only its own flag, so
+    ev0's edge stays pending: the handler's WAIT ev0 completes at once."""
+    src = "start: WAIT ev0\n JMP AL, start\nh: WAIT ev0\n LDI r2, 7\n" + HANG
+    img = link_threads([src, HANG])
+    t0 = evcfg({"kind": FALL, "pin": 1, "latched": True},
+               {"kind": FALL, "pin": 2, "trap": True, "vector": img.symbols["t0.h"]})
+    M = 30
+    r = rig(src, t0, ext=lambda c: [0 if (p in (1, 2) and c >= M) else 1 for p in range(8)])
+    r.step(120)
+    assert r.chip.core.threads[0].regs[2] == 7, "handler's WAIT ev0 must see the edge"

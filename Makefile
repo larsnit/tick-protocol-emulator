@@ -128,7 +128,8 @@ test-shadow:
 	cd $(REPO) && $(PYTHON) -m pytest -p rtl2.shadow.plugin verification/model2 -q
 
 formal-v2:
-	cd $(REPO)/verification/formal2 && sby -f tk2_timer.sby bmc && sby -f tk2_pins.sby prove
+	cd $(REPO)/verification/formal2 && sby -f tk2_timer.sby bmc && sby -f tk2_pins.sby prove && \
+		sby -f tk2_lane.sby bmc && sby -f tk2_lane.sby cover
 
 mutate-v2:
 	cd $(REPO) && $(PYTHON) verification/formal2/mutate.py
@@ -136,4 +137,4 @@ mutate-v2:
 synth-v2:
 	cd $(REPO) && $(PYTHON) scripts/v2/synth_sta.py
 
-test-v2: lint-v2 test-rtl2 test-shadow formal-v2 synth-v2
+test-v2: lint-v2 test-rtl2 test-shadow formal-v2 mutate-v2 synth-v2

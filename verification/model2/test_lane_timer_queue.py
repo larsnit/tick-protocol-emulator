@@ -514,3 +514,20 @@ def test_ERR_clear_miss_by_its_own_bit(mask, cleared):
     assert r.at(c - 1).miss[0], "precondition: MISS set before the clear"
     assert not rec.tick[0], "precondition: no tick (and no new MISS) in the clear cycle"
     assert rec.miss[0] is (not cleared)
+
+
+def test_TMR04_tick_wait_stop_with_pending_event():
+    """G1-5 formal finding: a tick-WAIT ..., stop accepted into an empty lane with
+    its event already latched completes in its acceptance cycle. The accept
+    would start the timer (CON-12) and the completion stops it (TMR-03): stop
+    wins, the timer stays stopped, and start and stop never coincide (TMR-04)."""
+    M = 10  # the edge is latched long before the WAIT is issued
+    cfg = _wait_cfg(events=[{"kind": 6}, {"kind": 3, "pin": 1, "latched": True},
+                            {"kind": 0, "pin": 3}, {"kind": 0, "pin": 3}])
+    src = "LDI r3, 0\n" * 12 + "WAIT ev1|tick, stop\n" + HANG
+    r = rig(src, cfg, ext=lambda c: [1, 0 if c >= M else 1] + [1] * 6)
+    r.step(100)
+    done = [rec.cycle for rec in r.recs if rec.complete[0]]
+    assert len(done) == 1
+    assert r.at(done[0]).evf[0] == 0b00010
+    assert not any(rec.running[0] for rec in r.recs), "the timer never starts"

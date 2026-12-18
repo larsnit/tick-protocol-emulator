@@ -208,6 +208,7 @@ module tk2_lane (
   logic x_late_v;  logic [6:0] x_late_cnt;   // late_at relative to this cycle
   logic x_waitq_act_now;                     // the active WAIT.Q became active this cycle
   logic x_fresh, x_eng_done;                 // task results (no output arguments)
+  logic [3:0] x_pend_set;                    // pending flags before any WAIT consumes (G1-Q2)
   logic [3:0] ev_now, ev_live;
   logic ev_trap_v; logic [1:0] ev_trap_ei;
   logic tick;
@@ -465,7 +466,7 @@ module tk2_lane (
     n.evf        = fired;
     n.ev_pending = n.ev_pending & ~fired[3:0];        // EV-04
     n.wake       = 1'b1;
-    if (tc == 2'd2) cmd_stop = 1'b1;
+    if (tc == 2'd2) begin cmd_start = 1'b0; cmd_stop = 1'b1; end   // TMR-04: stop wins (G1-5)
     else if (tc == 2'd1) cmd_start = 1'b1;
   endtask
 
@@ -526,7 +527,14 @@ module tk2_lane (
       q_promote();                                    // EXCEPTION Q-14
       if (tc == 2'd1) begin cmd_stop = 1'b0; cmd_start = 1'b1; end
       else if (tc == 2'd2) begin cmd_start = 1'b0; cmd_stop = 1'b1; end
-      else if (n.active.v && !t_running) cmd_start = 1'b1;   // Q-15
+      else if (n.active.v && n.active.kind != EK_WAITQ && !t_running && !cmd_stop)
+        cmd_start = 1'b1;   // Q-15 (a same-cycle stop, e.g. WAIT ..., idle at entry, wins as in CON-12)
+      // G1-5 (TMR-04, Q-15): a WAIT.Q that becomes active here applies its
+      // activation stop last.
+      if (n.active.v && n.active.kind == EK_WAITQ &&
+          (n.active.wait_tc == 2'd1 || n.active.wait_tc == 2'd3)) begin
+        cmd_start = 1'b0; cmd_stop = 1'b1;
+      end
     end
   endtask
 
@@ -666,6 +674,7 @@ module tk2_lane (
       end else if (act) ev_now[ei] = 1'b1;
     end
     n.ev_pending = pend;
+    x_pend_set = pend;
 
     // EV-06 / EV-07: lowest-index trap on the live event.
     ev_trap_v = 1'b0; ev_trap_ei = '0; found = 1'b0;
@@ -809,7 +818,7 @@ module tk2_lane (
     cmd_start = 1'b0; cmd_stop = 1'b0;
     x_done_trailing = 1'b0; x_pin_tick = 1'b0; x_in_tick = 1'b0; x_arb_lost_now = 1'b0;
     x_tick_lead = 1'b1; x_activated = 1'b0; x_late_v = 1'b0; x_late_cnt = '0;
-    x_fresh = 1'b0; x_eng_done = 1'b0;
+    x_fresh = 1'b0; x_eng_done = 1'b0; x_pend_set = '0;
     x_waitq_act_now = 1'b0;
     ev_now = '0; ev_live = '0; ev_trap_v = 1'b0; ev_trap_ei = '0;
     t_clear = 1'b0; t_hold = 1'b0; t_start = 1'b0; t_stop = 1'b0; t_count = 1'b0; t_resync = 1'b0;
@@ -872,7 +881,7 @@ module tk2_lane (
         q_trap(c_ev_vec[ev_trap_ei]);
         n.trap_ev = 1'b1;
         n.evf = 5'(1) << ev_trap_ei;
-        n.ev_pending = (n.ev_pending & ~(4'b0001 << 2'(ev_trap_ei))) | ({3'b000, 1'(1'b0)} << 2'(ev_trap_ei));
+        n.ev_pending = x_pend_set & ~(4'b0001 << ev_trap_ei);   // G1-Q2 (EV-05): a same-cycle WAIT consumes nothing
       end
 
       // TMR-11 clock follow.

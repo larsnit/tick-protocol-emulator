@@ -12,6 +12,7 @@ mutants must all be present and killed before gate 1 closes.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -32,8 +33,37 @@ class Mutant:
     jobs: list[str]    # SBY files (task "bmc" or "prove") expected to fail
 
 
-# Filled in per milestone (G1-2: first four VER-03 mutants, and so on).
-MUTANTS: list[Mutant] = []
+L, P = ["tk2_lane.sby"], ["tk2_pins.sby"]
+MUTANTS: list[Mutant] = [
+    Mutant("stranded post", "tk2_lane.sv",
+           "      n.inp = e;\n    end\n    x_fresh", "    end\n    x_fresh", L),
+    Mutant("timer restart by a tick-WAIT", "tk2_lane.sv",
+           "n.active.wait_tc);             // EXCEPTION Q-09",
+           "n.active.wait_tc); cmd_start = 1'b1;  // MUTANT", L),
+    Mutant("missing cancel", "tk2_lane.sv",
+           "    end else if (q.cancel_arm) begin\n      clear_queue();",
+           "    end else if (q.cancel_arm) begin\n      t_stop = 1'b1;", L),
+    Mutant("accept beats cancel", "tk2_lane.sv",
+           "    end else if (q.cancel_arm) begin\n      clear_queue();",
+           "    end else if (q.cancel_arm && !req.valid) begin\n      clear_queue();", L),
+    Mutant("dry detected one tick late", "tk2_lane.sv",
+           "if (x_done_trailing && !n.active.v && c_clk_en && !c_cpha &&",
+           "if (1'b0 && x_done_trailing && !n.active.v && c_clk_en && !c_cpha &&", L),
+    Mutant("cross-lane pin drive", "tk2_pins.sv",
+           "drv_bit[4+lp]  = lp_drive_t1[lp];", "drv_bit[4+lp]  = lp_drive_t0[lp];", P),
+    Mutant("WAIT.Q sees a stale latched edge", "tk2_lane.sv",
+           "(n.active.wait_mask[3:0] & ev_live) != 4'd0) begin   // Q-13",
+           "(n.active.wait_mask[3:0] & ev_now) != 4'd0) begin   // MUTANT", L),
+    Mutant("stretch begins on a CPHA = 1 trailing tick", "tk2_lane.sv",
+           "(!c_pin_src || x_tick_lead))) begin  // dry tick",
+           "(!c_pin_src || !x_tick_lead))) begin  // MUTANT", L),
+    Mutant("stretch ends only on a tick", "tk2_lane.sv",
+           "if (x_activated || !(cmd_stop", "if ((x_activated && tick) || !(cmd_stop", L),
+    Mutant("in-job leaves open-drain DOUT driven low", "tk2_lane.sv",
+           "out_bit = (j.mode == 2'd1) | ", "out_bit = 1'b0 | ", L),
+]
+# Mutant runs use a shorter lane depth; a killed mutant fails within it.
+MUTANT_DEPTH = {"tk2_lane.sby": 12}
 
 VER03 = [
     "stranded post",
@@ -49,14 +79,19 @@ VER03 = [
 ]
 
 
-def run_job(sby: str, src: Path, task: str = "bmc") -> bool:
+def run_job(sby: str, src: Path, task: str = "") -> bool:
     """True if the job passes."""
     with tempfile.TemporaryDirectory() as d:
         work = Path(d)
         text = (HERE / sby).read_text().replace("../../src/v2/", f"{src}/")
         text = text.replace("props/", f"{HERE}/props/")
+        if sby in MUTANT_DEPTH:
+            text = re.sub(r"(bmc: depth) \d+", rf"\1 {MUTANT_DEPTH[sby]}", text)
         (work / sby).write_text(text)
+        task = task or ("prove" if sby == "tk2_pins.sby" else "bmc")
         r = subprocess.run(["sby", "-f", sby, task], cwd=work, capture_output=True, text=True)
+        if r.returncode != 0 and "DONE (FAIL" not in r.stdout:
+            raise SystemExit(f"{sby}: not a proof failure (tool error?)\n{r.stdout[-2000:]}")
         return r.returncode == 0
 
 

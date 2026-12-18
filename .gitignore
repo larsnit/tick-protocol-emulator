@@ -57,3 +57,4 @@ verification/rtl2/shadow/build/
 verification/formal2/*_bmc/
 verification/formal2/*_cover/
 verification/formal2/*_prove/
+verification/formal2/tk2_*/

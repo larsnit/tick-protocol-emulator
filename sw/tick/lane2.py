@@ -310,6 +310,7 @@ class EvOut:
     now: int = 0  # EV0..EV3 as a WAIT sees them this cycle
     live: int = 0  # EV0..EV3 detected in this cycle, ignoring pending (WAIT.Q, Q-13)
     trap_ei: Optional[int] = None  # lowest-index event trap requested this cycle (EV-06)
+    pend: int = 0  # pending flags after this cycle's EVCLR and edges, before any WAIT consumes
 
 
 class Events:
@@ -407,7 +408,7 @@ class Events:
             cmd.start = True
         elif entry_stop or comp_stop:
             cmd.stop = True
-        return EvOut(now=now, live=live, trap_ei=trap_ei)
+        return EvOut(now=now, live=live, trap_ei=trap_ei, pend=pend)
 
 
 # ---------------------------------------------------------------------------
@@ -651,6 +652,9 @@ class Queue:
         st.complete = True
         st.log.append("wait_tick" if fired & TICK_BIT else "wait_event")
         if tc == int(WaitTc.STOP):
+            # G1-5 (TMR-04): a tick-WAIT completing in its acceptance cycle must
+            # not also start the timer by CON-12; stop wins.
+            cmd.start = False
             cmd.stop = True
         elif tc == int(WaitTc.REARM):
             cmd.start = True
@@ -689,8 +693,17 @@ class Queue:
         elif tc == int(WaitTc.STOP):
             cmd.start = False
             cmd.stop = True
-        elif st.active is not None and not ctx.prev.timer.running:
-            cmd.start = True  # Q-15: as if the next entry were accepted in v
+        elif (st.active is not None and st.active.kind != "waitq" and not ctx.prev.timer.running
+              and not cmd.stop):
+            # Q-15: as if the next entry were accepted in v; a same-cycle stop
+            # (WAIT ..., idle at entry) wins as in CON-12 (G1-5, TMR-04).
+            cmd.start = True
+        # G1-5 (TMR-04, Q-15): a WAIT.Q that became active here (nothing behind
+        # a WAIT.Q starts the timer) applies its activation stop last.
+        n = st.active
+        if n is not None and n.kind == "waitq" and n.wait_tc in (int(WaitTc.REARM), int(WaitTc.IDLE)):
+            cmd.start = False
+            cmd.stop = True
 
     # -- tick consumption ----------------------------------------------------
 
@@ -1045,7 +1058,9 @@ class Lane:
             Queue._trap(st, ctx.cfg.events[ei].vector)
             st.trap_ev = True
             st.evf = 1 << ei
-            st.ev_pending &= ~(1 << ei)
+            # G1-Q2 (EV-05): a WAIT completing in the same cycle consumes
+            # nothing; the trap clears only its own flag.
+            st.ev_pending = evo.pend & ~(1 << ei)
 
         # TMR-11: the tick that releases an open-drain CLK_LP holds the timer
         # until CLK_LP is visible high (checked from the next cycle on).
