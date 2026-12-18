@@ -5,6 +5,7 @@
 *.fst.hier
 runs
 tt_submission
+/tt
 src/user_config.json
 src/config_merged.json
 .venv/
@@ -20,6 +21,10 @@ verification/rtl/results.xml
 verification/rtl/gate_level_netlist.v
 verification/rtl/tb.fst
 verification/rtl/output/
+verification/gl2/sim_build/
+verification/gl2/results.xml
+verification/gl2/gate_level_netlist.v
+verification/gl2/tb.fst
 test/sim_build/
 test/results.xml
 test/gate_level_netlist.v

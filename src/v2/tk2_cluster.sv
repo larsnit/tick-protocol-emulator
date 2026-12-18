@@ -74,7 +74,7 @@ module tk2_cluster (
   assign dmem_rdata = dmem_q;
   assign dmem_addr  = core_daddr;
 
-  tk2_imem #(.LATCH(1'b1)) u_imem (  // IMEM-06 latch array (G2-Q2)
+  tk2_imem #(.LATCH(1'b0)) u_imem (  // flip-flops: the latch array (G2-Q2) broke routing in gate 4
     .clk, .rst_n, .fetch_addr(imem_raddr), .host_re(imem_host_re), .host_we(imem_host_we),
     .host_addr(imem_host_addr), .host_wdata(imem_host_wdata), .rdata(imem_q)
   );

@@ -743,6 +743,36 @@ def test_PIN06_oe_off_when_disabled_or_not_run():
     assert chip.pad_oe == [0] * N_PINS
 
 
+def test_PIN06_07_enable_before_run_keeps_idle_drive():
+    """Found by the gate 4 pin-level test: a thread enabled while RUN = 0 must
+    still show its idle drive once RUN = 1 (PIN-07), and a RUN pause hides the
+    pins (PIN-06) without losing what they drove."""
+    src = """
+    start: SET lp1=0
+    hang:  JMP AL, hang
+    """
+    img = link_threads([src, "hang: JMP AL, hang\n"])
+    pins = [{"physical": i, "mode": PinMode.PUSHPULL, "idle": 1} for i in range(4)]
+    cfg = make_cfg(t0={"pins": pins}, start0=0, start1=img.symbols["t1_start"])
+    chip = Chip(img, cfg)
+    chip.run = False
+    chip.enable = [True, False]
+    for _ in range(4):
+        chip.step(ones())
+    assert chip.pad_oe == [0] * N_PINS                 # PIN-06 while RUN = 0
+    chip.run = True
+    for _ in range(8):
+        chip.step(ones())
+    assert chip.pad_oe[:4] == [1, 1, 1, 1]            # PIN-07 idle drive survived
+    assert chip.pad_out[:4] == [1, 0, 1, 1]           # and the program ran (SET lp1=0)
+    chip.run = False
+    chip.step(ones())
+    assert chip.pad_oe == [0] * N_PINS                 # PIN-06
+    chip.run = True
+    chip.step(ones())
+    assert chip.pad_oe[:4] == [1, 1, 1, 1] and chip.pad_out[:4] == [1, 0, 1, 1]
+
+
 def test_PIN07_idle_drive_after_enable():
     img = link_threads(["hang: JMP AL, hang\n", "hang: JMP AL, hang\n"])
 

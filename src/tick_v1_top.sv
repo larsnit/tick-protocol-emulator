@@ -2,7 +2,8 @@
  * Copyright (c) 2026 Lars Nitschke
  * SPDX-License-Identifier: Apache-2.0
  *
- * Tiny Tapeout top: 4-pin SPI host link on ui/uo; protocol pins on uio[7:0].
+ * Tick v1 top (was the Tiny Tapeout top until v2 gate 4; kept for the v1 tests).
+ * 4-pin SPI host link on ui/uo; protocol pins on uio[7:0].
  *
  *   ui[0] SCLK   ui[1] MOSI   ui[2] CS_n   ui[3..7] reserved (tie low)
  *   uo[0] MISO   uo[1] IRQ    uo[2] RUN    uo[3] ERR
@@ -12,7 +13,7 @@
 
 `default_nettype none
 
-module tt_um_larsnitschke_tick (
+module tick_v1_top (
     input  wire [7:0] ui_in,
     output wire [7:0] uo_out,
     input  wire [7:0] uio_in,

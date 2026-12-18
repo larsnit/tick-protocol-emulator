@@ -12,17 +12,27 @@ project:
 
   top_module:  "tt_um_larsnitschke_tick"
 
+  # Tick v2 (src/v2). The top first (Tiny Tapeout reads its ports from the
+  # first file), then the package. Synthesis uses the slang frontend
+  # (USE_SLANG in src/config.json).
   source_files:
-    - "host_fifo.sv"
-    - "tick_imem.sv"
-    - "tick_cfg.sv"
-    - "tick_timer.sv"
-    - "tick_events.sv"
-    - "tick_queue.sv"
-    - "tick_issue.sv"
-    - "tick_core.sv"
-    - "host_spi.sv"
-    - "tt_um_larsnitschke_tick.sv"
+    - "v2/tt_um_larsnitschke_tick.sv"
+    - "v2/tk2_pkg.sv"
+    - "v2/tk2_timer.sv"
+    - "v2/tk2_pins.sv"
+    - "v2/tk2_cfgcheck.sv"
+    - "v2/tk2_lane.sv"
+    - "v2/tk2_lanes.sv"
+    - "v2/tk2_imem.sv"
+    - "v2/tk2_dmem.sv"
+    - "v2/tk2_core.sv"
+    - "v2/tk2_cluster.sv"
+    - "v2/tk2_cfg.sv"
+    - "v2/tk2_fifo.sv"
+    - "v2/tk2_soc.sv"
+    - "v2/tk2_hl_byte.sv"
+    - "v2/tk2_hl_cmd.sv"
+    - "v2/tk2_chip.sv"
 
 pinout:
   ui[0]: "SCLK"
@@ -37,10 +47,10 @@ pinout:
   uo[1]: "IRQ"
   uo[2]: "RUN"
   uo[3]: "ERR"
-  uo[4]: "MISS"
-  uo[5]: "TICK"
-  uo[6]: "RESERVED"
-  uo[7]: "RESERVED"
+  uo[4]: "MISS0"
+  uo[5]: "TICK0"
+  uo[6]: "MISS1"
+  uo[7]: "TICK1"
   uio[0]: "PROTO0"
   uio[1]: "PROTO1"
   uio[2]: "PROTO2"

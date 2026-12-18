@@ -59,13 +59,10 @@ def run(top: str) -> dict:
     out = BUILD / top
     out.mkdir(parents=True, exist_ok=True)
     srcs = " ".join(str(s) for s in sources())
-    # SYS-02: no inferred latches, except the IMEM latch array (IMEM-06, G2-Q2).
-    if top in ("tk2_cluster", "tk2_chip"):
-        # slang flattens: the IMEM array bits are the only latches.
-        latch_check = ("select -assert-none t:$adlatch t:$dlatchsr\n"
-                       "select -assert-count 2048 t:$dlatch")
-    else:
-        latch_check = "select -assert-none t:$dlatch t:$adlatch t:$dlatchsr"
+    # SYS-02: no latches anywhere. The IMEM latch array (IMEM-06, G2-Q2) was
+    # dropped in gate 4: clock-tree synthesis treated its 128 row enables as
+    # clocks and global routing failed.
+    latch_check = "select -assert-none t:$dlatch t:$adlatch t:$dlatchsr"
     ys = f"""
 read_slang {srcs} --top {top}
 hierarchy -check -top {top}

@@ -101,6 +101,8 @@ def rand_cfg(rnd: random.Random, phys: list[int], vec: int) -> ThreadCfg:
         th.drv_dly = rnd.randrange(4) if rnd.random() < 0.3 else 0
         th.arb_trap = rnd.random() < 0.2
         th.arb_vec = vec
+        if th.arb_trap:   # an ARB trap needs an open-drain DOUT (ENG-08); seed 2 had none
+            th.pinmode[th.dout_lp] = int(PinMode.OPENDRAIN)
         # STRETCH with CLK_LP = DOUT is open question G1-Q5: not generated.
         if th.miss_policy == int(MissPolicy.STRETCH) and th.clk_lp == th.dout_lp:
             continue

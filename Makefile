@@ -17,9 +17,9 @@ SRC_SV := \
 	$(REPO)/src/tick_issue.sv \
 	$(REPO)/src/tick_core.sv \
 	$(REPO)/src/host_spi.sv \
-	$(REPO)/src/tt_um_larsnitschke_tick.sv
+	$(REPO)/src/tick_v1_top.sv
 
-.PHONY: help test test-full test-model test-rtl test-gl formal synth lint clean fuzz-seeds harden-sta sta-report
+.PHONY: help test test-full test-model test-rtl test-gl test-pins formal synth lint clean fuzz-seeds harden-sta sta-report
 
 help:
 	@echo "Targets:"
@@ -28,7 +28,8 @@ help:
 	@echo "  make lint          Yosys check -assert + verilator -Wall (pre-flatten)"
 	@echo "  make test-model    pytest verification/model"
 	@echo "  make test-rtl      cocotb RTL (verification/rtl; auto-discovers test_*.py)"
-	@echo "  make test-gl       gate-level cocotb (needs PDK_ROOT, netlist)"
+	@echo "  make test-gl       v2 gate-level tests at the pins (needs PDK_ROOT, netlist)"
+	@echo "  make test-pins     the same pin-level tests on the v2 RTL"
 	@echo "  make formal        SymbiYosys (tick prove + host_link BMC)"
 	@echo "  make synth         Yosys synth; print cell count"
 	@echo "  make harden-sta    LibreLane IHP flow through post-route STA (skip GDS/LVS)"
@@ -43,11 +44,11 @@ test-full: test formal fuzz-seeds
 lint:
 	@echo "=== yosys check -assert (before flatten) ==="
 	@yosys -p "read_verilog -sv $(SRC_SV); \
-		hierarchy -check -top tt_um_larsnitschke_tick; \
+		hierarchy -check -top tick_v1_top; \
 		proc; check -assert"
 	@echo "=== verilator --lint-only -Wall ==="
 	@verilator --lint-only -Wall -Wno-DECLFILENAME \
-		--top-module tt_um_larsnitschke_tick \
+		--top-module tick_v1_top \
 		$(SRC_SV)
 
 test-model:
@@ -56,9 +57,16 @@ test-model:
 test-rtl:
 	cd $(REPO)/verification/rtl && PATH="$(REPO)/.venv/bin:$$PATH" $(MAKE)
 
+# VER-07: the v2 chip at its pins, post-route netlist (copy
+# runs/wokwi/final/pnl/tt_um_larsnitschke_tick.pnl.v to
+# verification/gl2/gate_level_netlist.v first, as the GDS action does).
 test-gl:
 	@test -n "$(PDK_ROOT)" || (echo "PDK_ROOT not set"; exit 1)
-	cd $(REPO)/verification/rtl && $(MAKE) GATES=yes
+	cd $(REPO)/verification/gl2 && $(MAKE) GATES=yes
+
+# The same pin-level tests on the RTL.
+test-pins:
+	cd $(REPO)/verification/gl2 && $(MAKE)
 
 formal:
 	cd $(REPO)/verification/formal && sby -f tick.sby && sby -f host_link.sby
@@ -76,8 +84,8 @@ fuzz-seeds:
 synth:
 	@mkdir -p $(REPO)/synth
 	@yosys -p "read_verilog -sv $(SRC_SV); \
-		hierarchy -top tt_um_larsnitschke_tick; proc; opt; \
-		synth -top tt_um_larsnitschke_tick; \
+		hierarchy -top tick_v1_top; proc; opt; \
+		synth -top tick_v1_top; \
 		tee -o $(REPO)/synth/tick_yosys_stat.txt stat" \
 		> $(REPO)/synth/tick_yosys.log 2>&1; \
 	echo "--- cell count ---"; \

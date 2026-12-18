@@ -529,7 +529,19 @@ module tk2_core (
   logic [3:0][7:0] qs_regs;
   assign qs_regs = q_par ? q1.regs : q0.regs;
   assign dmem_addr = qs_regs[imem_rdata[8:7]][5:0] + imem_rdata[6:1];
-  assign imem_raddr = q_par ? n0.pc : n1.pc;  // the other thread owns slot c+1
+  // Fetch address for slot c+1, owned by the other thread, whose PC changes
+  // only by an enable edge (CORE-12) or a trap (CORE-08) while it is not the
+  // slot thread. On an enable edge the address is START_PC whether or not
+  // CFG-06 accepts the enable: a rejected enable leaves the thread disabled,
+  // so the word is never executed. This keeps the configuration check
+  // (cfg_ok) off the IMEM read path (PERF-01, gate 4); the formal property
+  // CORE-02 checks the address for every enabled thread.
+  logic [6:0] fpc0, fpc1;
+  assign fpc0 = (enable_w[0] && !q_en[0]) ? cfg_t0[8*OFF_START_PC +: 7]
+              : (run && lane_t0.trap_req && q_en[0]) ? lane_t0.trap_vec : q0.pc;
+  assign fpc1 = (enable_w[1] && !q_en[1]) ? cfg_t1[8*OFF_START_PC +: 7]
+              : (run && lane_t1.trap_req && q_en[1]) ? lane_t1.trap_vec : q1.pc;
+  assign imem_raddr = q_par ? fpc0 : fpc1;  // the other thread owns slot c+1
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin

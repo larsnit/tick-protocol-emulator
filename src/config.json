@@ -31,6 +31,25 @@
   "//": "https://tinytapeout.com/faq/#how-can-i-map-an-additional-external-clock-to-one-of-the-gpios",
   "CLOCK_PORT": "clk",
 
+  "//": "Tick v2: SystemVerilog packages and structs need the slang frontend.",
+  "USE_SLANG": true,
+
+  "//": "Tick v2, PERF-01: 50 MHz with >= 2 ns setup slack at the slow corner (1.08 V, 125 C).",
+  "//": "By default synthesis and the resizer see only the typical corner, so they never",
+  "//": "work on the slow-corner paths. Synthesise and place for the slow corner and repair",
+  "//": "setup to the 2 ns margin. Signoff STA still checks all three corners (hold at fast).",
+  "SYNTH_CORNER": "nom_slow_1p08V_125C",
+  "PNR_CORNERS": ["nom_slow_1p08V_125C"],
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 2.5,
+  "GRT_RESIZER_SETUP_SLACK_MARGIN": 2.4,
+  "RUN_POST_GRT_RESIZER_TIMING": true,
+  "//": "Long nets: buffer wires over 400 um and repair slew and cap again after global routing",
+  "//": "(the slow-corner violations of the fifth run were weak cells driving long routed nets).",
+  "RUN_POST_GRT_DESIGN_REPAIR": true,
+  "PL_TIMING_DRIVEN": true,
+  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 400,
+  "GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH": 400,
+
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 
   "//": "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
@@ -55,17 +74,17 @@
 
   "GRT_ALLOW_CONGESTION": 1,
 
-  "FP_IO_HLENGTH": 2,
-  "FP_IO_VLENGTH": 2,
+  "IO_PIN_H_LENGTH": 2,
+  "IO_PIN_V_LENGTH": 2,
 
-  "FP_PDN_VPITCH": 50.0,
-  "FP_PDN_VWIDTH": 2.1,
+  "PDN_VPITCH": 50.0,
+  "PDN_VWIDTH": 2.1,
 
   "//": "Clock",
   "RUN_CTS": 1,
 
   "//": "Don't generate power rings",
-  "FP_PDN_MULTILAYER": 0,
+  "PDN_MULTILAYER": 0,
 
   "//": "MAGIC_DEF_LABELS may cause issues with LVS",
   "MAGIC_DEF_LABELS": 0,

@@ -7,7 +7,7 @@ FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 THIS_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 SRC_DIR = $(THIS_DIR)../../src
-PROJECT_SOURCES = host_fifo.sv tick_imem.sv tick_cfg.sv tick_timer.sv tick_events.sv tick_queue.sv tick_issue.sv tick_core.sv host_spi.sv tt_um_larsnitschke_tick.sv
+PROJECT_SOURCES = host_fifo.sv tick_imem.sv tick_cfg.sv tick_timer.sv tick_events.sv tick_queue.sv tick_issue.sv tick_core.sv host_spi.sv tick_v1_top.sv
 
 ifneq ($(GATES),yes)
 

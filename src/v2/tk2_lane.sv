@@ -847,7 +847,8 @@ module tk2_lane (
       n.wake = 1'b0;
       lpo_n = '0;
     end else if (!run) begin
-      lpo_n = '0;                                    // PIN-06; lane frozen
+      // Lane frozen, its OE state kept: the pin unit gates every OE with RUN
+      // (PIN-06), so idle drive from an enable while RUN = 0 survives (PIN-07).
       t_hold = 1'b1;
     end else if (q.cancel_arm) begin
       clear_queue();                                   // Q-10: cancel beats accept

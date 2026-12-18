@@ -184,8 +184,10 @@ module tk2_core_ftop (
   end
 
   // ---- CORE-02: fetch address ------------------------------------------------
-  // The word read at the end of cycle c-1 is the word at this slot's PC.
-  always_comb if (rst_n && p_ok) assert (p_raddr == qs.pc);
+  // The word read at the end of cycle c-1 is the word at this slot's PC,
+  // whenever the slot thread is enabled (the only case where it is used; a
+  // rejected enable fetches START_PC for nothing, gate 4).
+  always_comb if (rst_n && p_ok && enable_r[s]) assert (p_raddr == qs.pc);
 
   // ---- CORE-03: thread isolation ----------------------------------------------
   always_comb if (rst_n && p_ok) begin

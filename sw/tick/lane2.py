@@ -1004,8 +1004,9 @@ class Lane:
             return st
 
         if not cur.run:
-            # PIN-06: RUN=0 → OE off (drive state retained); lane frozen.
-            st.lp_oe = [0] * N_LOGICAL_PINS
+            # Lane frozen with its drive and OE state kept: the pad mux gates
+            # OE with RUN (PIN-06), so idle drive from an enable while RUN = 0
+            # appears when RUN goes to 1 (PIN-07).
             return st
 
         req = cur.core.issued[t]
