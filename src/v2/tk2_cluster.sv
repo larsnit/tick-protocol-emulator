@@ -11,6 +11,7 @@ module tk2_cluster (
   input  logic [8*tk2_pkg::CFG_BYTES-1:0] cfg_t0,
   input  logic [8*tk2_pkg::CFG_BYTES-1:0] cfg_t1,
   input  logic [1:0]                      enable_w,
+  input  logic [1:0]                      cfg_err_set,   // CFG-02 (gate 3: tk2_cfg)
   input  logic                            run,
   input  logic [tk2_pkg::N_PHYS-1:0]      pad_in,
   // FIFO block (gate 3): registered status and head
@@ -85,7 +86,7 @@ module tk2_cluster (
   );
 
   tk2_core u_core (
-    .clk, .rst_n, .run, .enable_w, .cfg_t0, .cfg_t1, .cfg_ok, .lane_t0, .lane_t1,
+    .clk, .rst_n, .run, .enable_w, .cfg_t0, .cfg_t1, .cfg_ok, .cfg_err_set, .lane_t0, .lane_t1,
     .map_lose_t0, .map_lose_t1, .h2t_empty, .t2h_full, .h2t_byte_t0, .h2t_byte_t1,
     .h2t_last, .h2t_cmd, .vis_raw, .vis_filt, .imem_rdata(imem_q), .imem_raddr,
     .dmem_addr(core_daddr), .dmem_rdata(dmem_q), .dmem_we, .dmem_wdata,

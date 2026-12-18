@@ -26,6 +26,7 @@ module tk2_core (
   input  logic [8*tk2_pkg::CFG_BYTES-1:0] cfg_t0,
   input  logic [8*tk2_pkg::CFG_BYTES-1:0] cfg_t1,
   input  logic [1:0]                      cfg_ok,      // enable_ok, CFG-06
+  input  logic [1:0]                      cfg_err_set, // CFG-02: host write to an enabled block
   input  tk2_pkg::lane_out_t              lane_t0,
   input  tk2_pkg::lane_out_t              lane_t1,
   input  logic [tk2_pkg::N_LP-1:0]        map_lose_t0,
@@ -513,6 +514,11 @@ module tk2_core (
         else       begin n0 = th; n_req0 = rq; end
       end
     end
+
+    // CFG-02 sticky ERR.CFG from the configuration block: applied last, as
+    // the ISS commits host operations after the core.
+    if (cfg_err_set[0]) n0.cfg_err = 1'b1;
+    if (cfg_err_set[1]) n1.cfg_err = 1'b1;
   end
 
   assign x_valid = x_do;

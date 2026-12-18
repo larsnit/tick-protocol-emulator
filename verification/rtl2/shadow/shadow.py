@@ -172,7 +172,9 @@ class Mismatch:
     def __str__(self) -> str:
         lines = [f"shadow mismatch at cycle {self.cycle}:"]
         for name, a, b in self.diffs:
-            lines.append(f"  {name}: ISS {a:#x}  RTL {b:#x}")
+            fa = f"{a:#x}" if isinstance(a, int) else repr(a)
+            fb = f"{b:#x}" if isinstance(b, int) else repr(b)
+            lines.append(f"  {name}: ISS {fa}  RTL {fb}")
         return "\n".join(lines)
 
 
@@ -212,7 +214,11 @@ _installed = False
 
 def _init(self, *a, **kw):
     _orig_init(self, *a, **kw)
-    if _level == "g2":
+    if _level == "g3":
+        from .shadow3 import Shadow3
+
+        self._shadow = Shadow3()
+    elif _level == "g2":
         from .shadow2 import Shadow2
 
         self._shadow = Shadow2()
@@ -225,7 +231,10 @@ def _step(self, pad_in):
     sh: Optional[Shadow] = getattr(self, "_shadow", None)
     if sh is not None and len(pad_in) == N_PINS:
         sh.check(self, [p & 1 for p in pad_in])
-    return _orig_step(self, pad_in)
+    r = _orig_step(self, pad_in)
+    if sh is not None and hasattr(sh, "after_step"):
+        sh.after_step(self)
+    return r
 
 
 def install(level: str = "g1") -> None:

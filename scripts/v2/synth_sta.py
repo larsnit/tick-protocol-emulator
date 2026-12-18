@@ -1,7 +1,7 @@
 """Synthesis, area and pre-layout timing for src/v2 (SYS-08, VER-08, Q4/Q5, CORE-14).
 
     python scripts/v2/synth_sta.py [TOP ...]
-    default: tk2_timer tk2_pins tk2_lanes tk2_core_sta tk2_cluster
+    default: tk2_timer tk2_pins tk2_lanes tk2_core_sta tk2_cluster tk2_chip
 
 tk2_core_sta (scripts/v2/tk2_core_sta.sv) is a timing wrapper: core + DMEM
 with registered inputs and outputs, for the CORE-14 X-stage path.
@@ -117,8 +117,10 @@ def main(tops: list[str]) -> int:
         r = run(top)
         line = (f"{top:12s} cells {r['cells']:6d}  area {r['area_um2']:10.0f} um2  "
                 f"path {r['path_ns']:6.2f} ns  slack {r['slack_ns']:6.2f} ns")
-        if top == "tk2_cluster":
+        if top in ("tk2_cluster", "tk2_chip"):
             line += f"  ({100 * r['area_um2'] / USABLE_UM2:.1f} % of usable 6x4)"
+        if top == "tk2_chip":
+            ok &= r["area_um2"] <= USABLE_UM2       # SYS-07: fits 6x4 at 70 % utilisation
         if top == "tk2_core_sta":
             line += "  (CORE-14: X stage <= 12 ns)"
             ok &= r["path_ns"] <= 12.0
@@ -132,4 +134,4 @@ def main(tops: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:] or ["tk2_timer", "tk2_pins", "tk2_lanes", "tk2_core_sta",
-                                   "tk2_cluster"]))
+                                   "tk2_cluster", "tk2_chip"]))

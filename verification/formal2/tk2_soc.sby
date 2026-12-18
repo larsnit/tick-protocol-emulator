@@ -1,0 +1,25 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+cover: depth 14
+
+[engines]
+prove: abc pdr
+cover: smtbmc yices
+
+[script]
+plugin -i slang
+read_slang tk2_pkg.sv tk2_cfg.sv tk2_fifo.sv tk2_soc.sv tk2_cluster_free.sv tk2_soc_props.sv --top tk2_soc_ftop
+prep -top tk2_soc_ftop
+
+[files]
+../../src/v2/tk2_pkg.sv
+../../src/v2/tk2_cfg.sv
+../../src/v2/tk2_fifo.sv
+../../src/v2/tk2_soc.sv
+props/tk2_cluster_free.sv
+props/tk2_soc_props.sv

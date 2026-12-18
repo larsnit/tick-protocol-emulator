@@ -24,7 +24,8 @@ _results: dict[str, dict] = {}
 
 def pytest_configure(config):
     # TICK_SHADOW=g1: lanes only, requests from the ISS core; g2 (default):
-    # core + IMEM + DMEM + lanes (gate 2).
+    # core + IMEM + DMEM + lanes (gate 2); g3: the SoC, g2 plus configuration
+    # storage and the four host FIFOs (gate 3; `make test-shadow` uses g3).
     shadow.install(os.environ.get("TICK_SHADOW", "g2"))
 
 

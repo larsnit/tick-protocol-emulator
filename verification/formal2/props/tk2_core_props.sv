@@ -18,6 +18,7 @@ module tk2_core_ftop (
   input logic [8*tk2_pkg::CFG_BYTES-1:0] cfg_t0,
   input logic [8*tk2_pkg::CFG_BYTES-1:0] cfg_t1,
   input logic [1:0]                      cfg_ok,
+  input logic [1:0]                      cfg_err_set,
   input tk2_pkg::lane_out_t              lane_t0,
   input tk2_pkg::lane_out_t              lane_t1,
   input logic [tk2_pkg::N_LP-1:0]        map_lose_t0,
@@ -43,7 +44,7 @@ module tk2_core_ftop (
   thread_st_t  st_t0, st_t1;
 
   tk2_core dut (
-    .clk, .rst_n, .run, .enable_w, .cfg_t0, .cfg_t1, .cfg_ok, .lane_t0, .lane_t1,
+    .clk, .rst_n, .run, .enable_w, .cfg_t0, .cfg_t1, .cfg_ok, .cfg_err_set, .lane_t0, .lane_t1,
     .map_lose_t0, .map_lose_t1, .h2t_empty, .t2h_full, .h2t_byte_t0, .h2t_byte_t1,
     .h2t_last, .h2t_cmd, .vis_raw, .vis_filt, .imem_rdata, .imem_raddr, .dmem_addr,
     .dmem_rdata, .dmem_we, .dmem_wdata, .fifo_pop, .fifo_push, .push_tag, .push_data,
@@ -157,10 +158,14 @@ module tk2_core_ftop (
     end
   end
 
+  // Sticky error bits set from outside the thread (ERR.MAP by the pin unit,
+  // ERR.CFG by a host write to an enabled block, CFG-02) are not part of the
+  // isolation claim.
   function automatic thread_st_t no_map(input thread_st_t t);
     thread_st_t r;
     r = t;
     r.map_err = 1'b0;
+    r.cfg_err = 1'b0;
     return r;
   endfunction
 
@@ -219,6 +224,35 @@ module tk2_core_ftop (
     if (p_trap0) assert (st_t0.pc == p_vec0 && st_t0.wreason == WR_NONE);
     if (p_trap1) assert (st_t1.pc == p_vec1 && st_t1.wreason == WR_NONE);
     if (p_trap_s) assert (!req_t0.valid && !req_t1.valid && sig == 2'b00);
+  end
+
+  // ---- CON-09 (core part): handler start bound -----------------------------------
+  // A trap visible in cycle v (trap_req with RUN and the thread enabled) moves
+  // the thread to the vector at once (CORE-08), so its first X after v is the
+  // handler's first instruction, in cycle v+1 or v+2 by the slot order: within
+  // the v+4 of CON-09, the rest of the bound is the lane's (cancel, idle at
+  // v+1: gate 1, PIN-07). Disarmed if RUN drops or the thread is disabled.
+  logic [1:0] c9_arm, c9_late;
+  logic [6:0] c9_vec [2];
+  for (genvar t = 0; t < 2; t++) begin : g_con09
+    logic trap_t, x_t;
+    assign trap_t = t ? trap1 : trap0;
+    assign x_t    = x_valid && s == t[0];
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n) begin
+        c9_arm[t] <= 1'b0; c9_late[t] <= 1'b0; c9_vec[t] <= '0;
+      end else if (trap_t) begin
+        c9_arm[t] <= 1'b1; c9_late[t] <= 1'b0;
+        c9_vec[t] <= t ? lane_t1.trap_vec : lane_t0.trap_vec;
+      end else if (c9_arm[t]) begin
+        if (!run || !enable_r[t] || x_t) c9_arm[t] <= 1'b0;
+        else c9_late[t] <= 1'b1;
+      end
+    end
+    always_comb if (rst_n && c9_arm[t] && !trap_t && run && enable_r[t]) begin
+      if (x_t) assert ((t ? st_t1.pc : st_t0.pc) == c9_vec[t]);
+      if (c9_late[t]) assert (x_t);       // second cycle after v at the latest
+    end
   end
 
   // ---- CORE-11: a disabled thread acts on nothing ------------------------------
@@ -280,6 +314,7 @@ module tk2_core_ftop (
     cover (x_valid && op == 4'd11 && imem_rdata[11]);         // a store
     cover (p_load);                                           // a load after a store
     cover (trap_s && qs.wreason == WR_LANE);                  // trap ends a wait
+    cover (c9_arm[0] && c9_late[0] && x_valid && !s);        // CON-09: handler in v+2
     cover (p_stall);                                          // a credit stall
     cover (p_edge0 && s == 1'b1);                             // edge, then other slot
     cover (req_t0.valid && req_t0.kind == RK_XFER && req_t0.n == 5'd16);

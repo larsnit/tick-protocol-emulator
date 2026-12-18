@@ -8,7 +8,26 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .assembler import Image
-from .cfg2 import LINKERR_OVERFLOW, Cfg2
+from .cfg2 import (
+    ADDR_CTRL,
+    ADDR_ENABLE,
+    ADDR_ID,
+    ADDR_LINKERR,
+    ADDR_RX_COUNT0,
+    ADDR_RX_COUNT1,
+    ADDR_TX_FREE0,
+    ADDR_TX_FREE1,
+    CFG_BYTES,
+    CTRL_IRQ_EN_ERR,
+    CTRL_IRQ_EN_RX,
+    CTRL_RUN,
+    CTRL_SOFT_RESET,
+    LINKERR_IMEM_REJECTED,
+    LINKERR_OVERFLOW,
+    THREAD0_BASE,
+    THREAD_STRIDE,
+    Cfg2,
+)
 from .cfg2 import enable_ok
 from .isa import (
     DMEM_BYTES,
@@ -917,6 +936,137 @@ class Chip:
         self._host_ops.append(("pull", t))
         return (tag, data)
 
+    # ------------------------------------------------------------------
+    # Host operations (gate 3). The SPI host link turns each transaction into
+    # these byte/word operations; each one acts at the commit of the next
+    # step, like host_push / host_pull, so its effect is visible from the
+    # cycle after. Reads return the committed state at the time of the call.
+    # ------------------------------------------------------------------
+
+    def _thread_enabled(self, t: int) -> bool:
+        return bool(self._enable_w[t] or self.core.enable_r[t])
+
+    def host_cfg_write(self, addr: int, val: int) -> None:
+        """CFG_WRITE of one byte (CFG-02/03/07; CTRL and LINKERR rules of §9a)."""
+        self._host_ops.append(("cfg_w", addr & 0xFF, val & 0xFF))
+
+    def host_cfg_read(self, addr: int) -> int:
+        """CFG_READ of one byte: storage read-back (CFG-03), status registers,
+        reserved bytes read 0 (CFG-07)."""
+        addr &= 0xFF
+        if addr == ADDR_ENABLE:
+            return int(self._enable_w[0]) | (int(self._enable_w[1]) << 1)
+        if addr == ADDR_CTRL:
+            return (self._cfg.ctrl & ~(CTRL_RUN | CTRL_SOFT_RESET) & 0x3F) | int(self._run)
+        if addr == ADDR_TX_FREE0:
+            return HOST_FIFO_DEPTH - self.fifos.h2t[0].count_r
+        if addr == ADDR_TX_FREE1:
+            return HOST_FIFO_DEPTH - self.fifos.h2t[1].count_r
+        if addr == ADDR_RX_COUNT0:
+            return self.fifos.t2h[0].count_r
+        if addr == ADDR_RX_COUNT1:
+            return self.fifos.t2h[1].count_r
+        if addr == ADDR_LINKERR:
+            return self.linkerr & 0xF
+        if addr == ADDR_ID:
+            return ID_V2
+        if addr >= CFG_BYTES or addr < THREAD0_BASE:
+            return 0
+        off = (addr - THREAD0_BASE) % THREAD_STRIDE
+        if off >= 0x1E:
+            return 0
+        return self._cfg.to_bytes()[addr]
+
+    def host_imem_write(self, waddr: int, word: int) -> None:
+        """IMEM_WRITE of one word (IMEM-02: rejected while a thread is enabled)."""
+        self._host_ops.append(("imem_w", waddr & (IMEM_WORDS - 1), word & 0xFFFF))
+
+    def host_imem_read(self, waddr: int) -> Optional[int]:
+        """IMEM_READ of one word (IMEM-03): None and LINKERR.IMEM_REJECTED while
+        a thread is enabled."""
+        self._host_ops.append(("imem_r", waddr & (IMEM_WORDS - 1)))
+        if self._thread_enabled(0) or self._thread_enabled(1):
+            return None
+        return self._imem.words[waddr & (IMEM_WORDS - 1)]
+
+    def host_dmem_write(self, addr: int, val: int) -> None:
+        """DMEM_WRITE of one byte (D3: rejected while a thread is enabled)."""
+        self._host_ops.append(("dmem_w", addr % DMEM_BYTES, val & 0xFF))
+
+    def host_dmem_read(self, addr: int) -> Optional[int]:
+        """DMEM_READ of one byte (D3): None and LINKERR while a thread is enabled."""
+        self._host_ops.append(("dmem_r", addr % DMEM_BYTES))
+        if self._thread_enabled(0) or self._thread_enabled(1):
+            return None
+        return self._dmem.data[addr % DMEM_BYTES]
+
+    def _apply_host_ops(self, core_nxt: CoreState, fifo_nxt: FifosState, link_set: int) -> None:
+        """Commit of this cycle's host operations (after the core, lanes and FIFOs)."""
+        w1c = 0
+        busy = self._thread_enabled(0) or self._thread_enabled(1)
+        for op in self._host_ops:
+            kind = op[0]
+            if kind == "cfg_w":
+                _, addr, val = op
+                if addr == ADDR_ENABLE:
+                    self._enable_w = [bool(val & 1), bool(val & 2)]
+                elif addr == ADDR_CTRL:
+                    self._run = bool(val & CTRL_RUN)
+                    self._cfg.ctrl = val & (CTRL_IRQ_EN_RX | CTRL_IRQ_EN_ERR | 0x30)
+                    if val & CTRL_SOFT_RESET:  # FIFO-04 (self-clearing)
+                        for t in range(N_THREADS):
+                            fifo_nxt.h2t[t] = FifoBank()
+                            fifo_nxt.t2h[t] = FifoBank()
+                elif addr == ADDR_LINKERR:
+                    w1c |= val
+                elif THREAD0_BASE <= addr < CFG_BYTES:
+                    t = (addr - THREAD0_BASE) // THREAD_STRIDE
+                    if (addr - THREAD0_BASE) % THREAD_STRIDE >= 0x1E:
+                        continue  # reserved (CFG-07)
+                    if self._thread_enabled(t):
+                        core_nxt.threads[t].cfg_err = True  # CFG-02
+                    else:
+                        self._cfg.write(addr, val)
+            elif kind == "link_err":
+                link_set |= op[1]
+            elif kind in ("imem_w", "imem_r", "dmem_w", "dmem_r"):
+                if busy:
+                    link_set |= LINKERR_IMEM_REJECTED  # IMEM-02/03, D3 (G3-Q2)
+                elif kind == "imem_w":
+                    self._imem.words[op[1]] = op[2]
+                elif kind == "dmem_w":
+                    self._dmem.data[op[1]] = op[2]
+        # W1C first, then this cycle's sets: a new error is never lost (HL-05).
+        self.linkerr = (self.linkerr & ~w1c & 0xF) | link_set
+
+    def uo_status(self) -> dict[str, int]:
+        """Chip-top status outputs (SYS-01): RUN, ERR, IRQ, MISS/TICK per thread."""
+        err = any(Core._err_byte(self.core.threads[t], self.lanes[t]) for t in range(N_THREADS))
+        rx = [bool(self.fifos.t2h[t].count_r) for t in range(N_THREADS)]
+        ctrl = self._cfg.ctrl
+        irq_rx = bool(ctrl & CTRL_IRQ_EN_RX) and any(rx)
+        irq_rx |= any(bool(ctrl & (0x10 << t)) and rx[t] for t in range(N_THREADS))  # HL-06
+        irq = irq_rx or (bool(ctrl & CTRL_IRQ_EN_ERR) and (err or bool(self.linkerr)))
+        return {
+            "run": int(self._run), "err": int(err), "irq": int(irq),
+            "miss0": int(self.lanes[0].miss), "tick0": int(self.lanes[0].tick),
+            "miss1": int(self.lanes[1].miss), "tick1": int(self.lanes[1].tick),
+        }
+
+    def status_byte(self) -> int:
+        """Host-link STATUS byte (docs/isa.md host link v0.2, HL-03), as the chip
+        snapshots it on CS_n fall: RUN, IRQ, RX_AVAIL (any thread), TX_FULL (any
+        thread, open question G3-Q4), ERR, LINKERR, 0, 1."""
+        st = self.uo_status()
+        rx = any(self.fifos.t2h[t].count_r for t in range(N_THREADS))
+        tx_full = any(self.fifos.h2t[t].full_r for t in range(N_THREADS))
+        return ((st["run"] << 7) | (st["irq"] << 6) | (int(rx) << 5) | (int(tx_full) << 4)
+                | (st["err"] << 3) | (int(bool(self.linkerr & 0xF)) << 2) | 0x01)
+
+    def host_link_error(self, bits: int) -> None:
+        """LINKERR bits the link layer sets itself (BADCMD bit 0, ABORTED bit 3)."""
+        self._host_ops.append(("link_err", bits & 0xF))
+
     def soft_reset(self) -> None:
         """FIFO-04: soft reset clears all four FIFOs (and registered status)."""
         for t in range(N_THREADS):
@@ -948,8 +1098,8 @@ class Chip:
         lane_nxt = [self._lanes_blk[t].compute(cur) for t in range(N_THREADS)]
         pin_nxt = self._pins_blk.compute(cur)
         fifo_nxt = self._fifos_blk.compute(cur, core_nxt, self._host_ops)
-        if getattr(fifo_nxt, "_overflow", False):
-            self.linkerr |= LINKERR_OVERFLOW
+        link_set = LINKERR_OVERFLOW if getattr(fifo_nxt, "_overflow", False) else 0
+        self._apply_host_ops(core_nxt, fifo_nxt, link_set)
 
         if core_nxt.cfg_write is not None:
             Core.apply_cfg_write(self._cfg, *core_nxt.cfg_write)

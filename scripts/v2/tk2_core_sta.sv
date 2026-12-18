@@ -25,7 +25,7 @@ module tk2_core_sta (
 
   tk2_core u_core (
     .clk, .rst_n, .run(q[0]), .enable_w(q[2:1]), .cfg_t0(q[258:3]), .cfg_t1(q[514:259]),
-    .cfg_ok(q[516:515]), .lane_t0(lane_out_t'(q[575:517])), .lane_t1(lane_out_t'(q[634:576])),
+    .cfg_ok(q[516:515]), .cfg_err_set(q[700:699]), .lane_t0(lane_out_t'(q[575:517])), .lane_t1(lane_out_t'(q[634:576])),
     .map_lose_t0(q[638:635]), .map_lose_t1(q[642:639]), .h2t_empty(q[644:643]),
     .t2h_full(q[646:645]), .h2t_byte_t0(q[654:647]), .h2t_byte_t1(q[662:655]),
     .h2t_last(q[664:663]), .h2t_cmd(q[666:665]), .vis_raw(q[674:667]), .vis_filt(q[682:675]),

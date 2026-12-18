@@ -1,7 +1,7 @@
 """Traceability per gate: every requirement of the gate (§12.3) to its
 evidence, found by requirement ID in the sources.
 
-    python scripts/v2/trace.py REQUIREMENTS.md [--gate 1|2] > docs/v2/gN-trace.md
+    python scripts/v2/trace.py REQUIREMENTS.md [--gate 1|2|3] > docs/v2/gN-trace.md
 
 Evidence columns:
   tests   model2 test functions naming the ID (each runs in shadow lockstep
@@ -21,6 +21,9 @@ GATES = {
     1: (("TMR", "Q", "ENG", "EV", "PIN", "LANE"),
         {"CON-03", "CON-04", "CON-05", "CON-06", "CON-10", "CON-11", "CON-12"}),
     2: (("CORE", "IMEM", "DMEM", "ISA"), {"CON-01", "CON-02", "CON-07", "CON-08"}),
+    # Gate 3 also closes the gate-2 IDs that waited for the host link.
+    3: (("CFG", "HL", "FIFO"), {"CON-09", "EV-06", "EV-07", "VER-04", "VER-05", "VER-06",
+                                "IMEM-02", "IMEM-03", "IMEM-04", "DMEM-03"}),
 }
 FAMILIES, CON_G = GATES[1]
 # IDs whose evidence is elsewhere or later, with the note shown in the table.
@@ -31,6 +34,15 @@ NOTES = {
     "IMEM-04": "host link: gate 3", "DMEM-03": "host access (D3): gate 3",
     "DMEM-06": "ISA doc convention: gate 5 demos",
     "CORE-14": "pre-layout STA: scripts/v2/synth_sta.py tk2_core_sta",
+}
+# Notes that apply from a given gate on (they replace the "gate N" notes above).
+NOTES_G3 = {
+    "VER-04": "shadow3 / chip bench compare pads, FIFO contents, configuration every cycle",
+    "VER-05": "random lockstep g2 + test_chip_spi random transactions; protocol tests "
+              "(test_proto_*) run in g3 shadow",
+    "VER-06": "bus models and checkers in verification/bus, used by test_proto_*",
+    "CFG-08": "ID = 0x39",
+    "HL-04": "review: byte layer tk2_hl_byte.sv, command layer tk2_hl_cmd.sv",
 }
 
 
@@ -65,13 +77,17 @@ def main(req_path: str, gate: int = 1) -> int:
     global FAMILIES, CON_G
     FAMILIES, CON_G = GATES[gate]
     text = Path(req_path).read_text()
+    notes = dict(NOTES)
+    if gate >= 3:
+        notes = {k: v for k, v in notes.items() if "gate 3" not in v}
+        notes.update(NOTES_G3)
     rows, gaps = [], []
     for rid, prio, title in req_ids(text):
         t = tests_naming(rid)
         fo = files_naming(rid, REPO / "verification" / "formal2" / "props", "*.sv")
         rt = files_naming(rid, REPO / "src" / "v2", "*.sv")
-        later = f" ({NOTES[rid]})" if rid in NOTES else ""
-        if not t and not fo and rid not in NOTES:
+        later = f" ({notes[rid]})" if rid in notes else ""
+        if not t and not fo and rid not in notes:
             gaps.append(rid)
         tl = f"{len(t)}: " + ", ".join(x.split('::')[1] for x in t[:3]) + (" …" if len(t) > 3 else "") if t else "–"
         rows.append(f"| {rid} ({prio}) | {title[:50]}{later} | {tl} | {', '.join(fo) or '–'} | {', '.join(rt) or '–'} |")
@@ -79,6 +95,11 @@ def main(req_path: str, gate: int = 1) -> int:
     if gate == 1:
         print("Every model2 test also runs with the RTL lanes in shadow lockstep (`make test-shadow`).")
         print("Random-program lockstep (`verification/rtl2/test_random_lockstep.py`) covers all lane rules at once.\n")
+    elif gate == 3:
+        print("Every model2 test also runs with the RTL SoC (cluster, configuration storage, four")
+        print("host FIFOs) in shadow lockstep (`TICK_SHADOW=g3 make test-shadow`). The full chip")
+        print("(`tk2_chip`, SPI host link included) runs in lockstep through its pins in")
+        print("`verification/rtl2/test_chip_spi.py`.\n")
     else:
         print("Every model2 test also runs with the RTL cluster (core, IMEM, DMEM, lanes) in shadow")
         print("lockstep (`make test-shadow`). Whole-ISA random lockstep")

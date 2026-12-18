@@ -102,7 +102,7 @@ clean:
 	find $(REPO) -type d -name .pytest_cache -exec rm -rf {} + 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
-# Tick v2, gates 1-2 (src/v2): lint, shadow lockstep, formal, synthesis + STA
+# Tick v2, gates 1-3 (src/v2): lint, shadow lockstep, formal, synthesis + STA
 # Needs Yosys with the slang plugin (OSS CAD Suite 2026-12-01 or later): the
 # built-in read_verilog -sv mis-inlines nested tasks in tk2_lane.
 # ---------------------------------------------------------------------------
@@ -111,32 +111,39 @@ V2_SRC  := $(V2_PKG) $(filter-out $(V2_PKG),$(sort $(wildcard $(REPO)/src/v2/*.s
 V2_TOPS := $(basename $(notdir $(filter-out $(V2_PKG),$(V2_SRC))))
 V2_LINT := -Wall -Wno-DECLFILENAME -Wno-IMPORTSTAR -Wno-UNUSEDPARAM
 
-.PHONY: lint-v2 test-rtl2 test-shadow formal-v2 mutate-v2 synth-v2 test-v2
+.PHONY: lint-v2 test-rtl2 test-shadow formal-v2 mutate-v2 mutate-chip synth-v2 test-v2
 
 lint-v2:
 	@for t in $(V2_TOPS); do echo "=== verilator lint $$t"; \
 		verilator --lint-only $(V2_LINT) --top-module $$t $(V2_SRC) || exit 1; done
-	@for t in tk2_lanes tk2_cluster; do echo "=== yosys (slang frontend) check -assert ($$t)"; \
+	@for t in tk2_lanes tk2_cluster tk2_chip; do echo "=== yosys (slang frontend) check -assert ($$t)"; \
 		yosys -m slang -q -p "read_slang $(V2_SRC) --top $$t; hierarchy -check -top $$t; proc; check -assert" || exit 1; done
 
 # Harness self-tests (VER-04).
 test-rtl2:
 	cd $(REPO) && $(PYTHON) -m pytest verification/rtl2 -q
 
-# Every gate-0 model test with the RTL cluster (core, IMEM, DMEM, lanes) as a
-# shadow (summary at the end). TICK_SHADOW=g1 compares the lanes alone.
+# Every gate-0 model test with the RTL SoC (cluster, configuration storage, FIFOs)
+# as a shadow (summary at the end). g3 compares everything g2 does, and more.
 test-shadow:
-	cd $(REPO) && $(PYTHON) -m pytest -p rtl2.shadow.plugin verification/model2 -q
+	cd $(REPO) && TICK_SHADOW=g3 $(PYTHON) -m pytest -p rtl2.shadow.plugin verification/model2 -q
 
 formal-v2:
 	cd $(REPO)/verification/formal2 && sby -f tk2_timer.sby bmc && sby -f tk2_pins.sby prove && \
 		sby -f tk2_lane.sby bmc && sby -f tk2_lane.sby cover && \
-		sby -f tk2_core.sby prove && sby -f tk2_core.sby cover
+		sby -f tk2_core.sby prove && sby -f tk2_core.sby cover && \
+		sby -f tk2_hl.sby prove && sby -f tk2_hl.sby cover && \
+		sby -f tk2_soc.sby prove && sby -f tk2_soc.sby cover && \
+		sby -f tk2_fifo.sby prove && sby -f tk2_fifo.sby cover
 
 mutate-v2:
 	cd $(REPO) && $(PYTHON) verification/formal2/mutate.py
 
+# Gate 3: host-link command-layer mutants against the full-chip bench (~10 min).
+mutate-chip:
+	cd $(REPO) && $(PYTHON) verification/rtl2/mutate_chip.py
+
 synth-v2:
 	cd $(REPO) && $(PYTHON) scripts/v2/synth_sta.py
 
-test-v2: lint-v2 test-rtl2 test-shadow formal-v2 mutate-v2 synth-v2
+test-v2: lint-v2 test-rtl2 test-shadow formal-v2 mutate-v2 mutate-chip synth-v2

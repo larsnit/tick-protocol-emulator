@@ -72,7 +72,7 @@ def main(out: str) -> None:
         "  tk2_cluster u_dut (",
         "    .clk(clk), .rst_n(rst_n),",
         f"    .cfg_t0({i('cfg_t0')}), .cfg_t1({i('cfg_t1')}),",
-        f"    .enable_w({pair('enable_w')}), .run({i('run')}), .pad_in({i('pad_in')}),",
+        f"    .enable_w({pair('enable_w')}), .cfg_err_set(2'b00), .run({i('run')}), .pad_in({i('pad_in')}),",
         f"    .h2t_empty({pair('h2t_empty')}), .t2h_full({pair('t2h_full')}),",
         f"    .h2t_byte_t0({i('h2t_byte_t0')}), .h2t_byte_t1({i('h2t_byte_t1')}),",
         f"    .h2t_last({pair('h2t_last')}), .h2t_cmd({pair('h2t_cmd')}),",
