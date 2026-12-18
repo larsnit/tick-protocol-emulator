@@ -42,7 +42,9 @@ extern "C" {
 void* tk2_new() {
   Inst* p = new Inst();
   p->top->clk = 0;
-  p->top->rst_n = 0;
+  p->top->rst_n = 1;
+  p->top->eval();
+  p->top->rst_n = 0;   // negedge: asynchronous reset
   p->top->eval();
   p->top->rst_n = 1;
   p->top->eval();

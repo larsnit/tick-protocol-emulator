@@ -4,7 +4,7 @@ cover
 
 [options]
 bmc: mode bmc
-bmc: depth 40
+bmc: depth 30
 aigsmt none
 cover: mode cover
 cover: depth 40

@@ -74,13 +74,18 @@ jobs:
         with:
           python-version: '3.11'
 
+      # Yosys with the slang SystemVerilog frontend, SBY and solvers (the
+      # built-in read_verilog -sv mis-inlines nested tasks in tk2_lane).
+      - name: Setup OSS CAD Suite
+        uses: YosysHQ/setup-oss-cad-suite@v3
+        with:
+          version: '2026-12-01'
+
       - name: Install tools
         shell: bash
         run: |
-          sudo apt-get update && sudo apt-get install -y verilator yosys
-          pip install -e . && pip install -r test/requirements.txt yowasp-yosys
-          B=$(dirname $(which yowasp-yosys))
-          for t in yosys yosys-smtbmc yosys-witness sby; do sudo ln -sf $B/yowasp-$t /usr/local/bin/$t; done
+          sudo apt-get update && sudo apt-get install -y verilator
+          pip install -e . && pip install -r test/requirements.txt
 
       - name: Lint (SYS-08)
         run: make lint-v2

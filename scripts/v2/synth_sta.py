@@ -5,7 +5,7 @@
 Per top: Yosys synth onto the IHP sg13g2 cells (slow corner liberty), latch
 check (SYS-02: no inferred latches), cell area, and the longest
 register-to-register path from ABC `stime` at the slow corner. This is a
-pre-layout estimate with no wire load: gate 1 targets >= 5 ns slack at
+pre-layout estimate (ABC map, buffer, upsize/dnsize) with no wire load: gate 1 targets >= 5 ns slack at
 20 ns (plan Q4); the 2 ns post-route check is gate 4 (PERF-01).
 
 Liberty: $SG13G2_LIB, else downloaded once to build/ from IHP-Open-PDK.
@@ -55,7 +55,7 @@ def run(top: str) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     srcs = " ".join(str(s) for s in sources())
     ys = f"""
-read_verilog -sv {srcs}
+read_slang {srcs} --top {top}
 hierarchy -check -top {top}
 proc
 check -assert
@@ -72,7 +72,7 @@ opt_clean
 stat -liberty {lib}
 """
     (out / "synth.ys").write_text(ys)
-    log = subprocess.run(["yosys", "-q", "-l", str(out / "synth.log"), "-s", str(out / "synth.ys")],
+    log = subprocess.run(["yosys", "-m", "slang", "-q", "-l", str(out / "synth.log"), "-s", str(out / "synth.ys")],
                          capture_output=True, text=True)
     if log.returncode != 0:
         raise SystemExit(f"{top}: yosys failed\n{log.stdout}{log.stderr}")
@@ -83,9 +83,13 @@ stat -liberty {lib}
         re.findall(r"Number of cells:\s+(\d+)", text)
     ncells = int(cells[-1]) if cells else 0
     # Longest comb. path between flops (ABC, liberty delays, no wires).
+    # Buffering and gate sizing as the P&R flow does them; without them a
+    # single unbuffered high-fanout net dominates the estimate.
+    D = int((CLK_NS - TARGET_SLACK_NS) * 1000)
     abc = subprocess.run(
         ["yosys-abc", "-c",
-         f"read_lib -w {lib}; read_blif {out}/net.blif; strash; dch; map -D {int(CLK_NS * 1000)}; topo; stime -p"],
+         f"read_lib -w {lib}; read_blif {out}/net.blif; strash; dch; map -D {D}; topo; "
+         f"buffer -p; upsize -D {D}; dnsize -D {D}; stime -p"],
         capture_output=True, text=True)
     dm = re.search(r"Delay\s*=\s*([\d.]+)\s*ps", abc.stdout)
     delay_ns = float(dm.group(1)) / 1000 if dm else 0.0  # no flop-to-flop path

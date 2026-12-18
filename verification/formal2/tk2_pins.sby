@@ -1,16 +1,21 @@
 [tasks]
 bmc
+prove
 cover
 
 [options]
 bmc: mode bmc
-bmc: depth 40
+bmc: depth 12
+prove: mode prove
+prove: depth 6
 aigsmt none
 cover: mode cover
 cover: depth 40
 
 [engines]
-abc bmc3
+bmc: abc bmc3
+prove: abc pdr
+cover: smtbmc yices
 
 [script]
 read -formal tk2_pkg.sv

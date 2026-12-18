@@ -103,6 +103,8 @@ clean:
 
 # ---------------------------------------------------------------------------
 # Tick v2, gate 1 (src/v2): lint, shadow lockstep, formal, synthesis + STA
+# Needs Yosys with the slang plugin (OSS CAD Suite 2026-12-01 or later): the
+# built-in read_verilog -sv mis-inlines nested tasks in tk2_lane.
 # ---------------------------------------------------------------------------
 V2_PKG  := $(REPO)/src/v2/tk2_pkg.sv
 V2_SRC  := $(V2_PKG) $(filter-out $(V2_PKG),$(sort $(wildcard $(REPO)/src/v2/*.sv)))
@@ -114,8 +116,8 @@ V2_LINT := -Wall -Wno-DECLFILENAME -Wno-IMPORTSTAR -Wno-UNUSEDPARAM
 lint-v2:
 	@for t in $(V2_TOPS); do echo "=== verilator lint $$t"; \
 		verilator --lint-only $(V2_LINT) --top-module $$t $(V2_SRC) || exit 1; done
-	@echo "=== yosys check -assert (tk2_lanes)"
-	@yosys -q -p "read_verilog -sv $(V2_SRC); hierarchy -check -top tk2_lanes; proc; check -assert"
+	@echo "=== yosys (slang frontend) check -assert (tk2_lanes)"
+	@yosys -m slang -q -p "read_slang $(V2_SRC) --top tk2_lanes; hierarchy -check -top tk2_lanes; proc; check -assert"
 
 # Harness self-tests (VER-04).
 test-rtl2:
@@ -126,8 +128,7 @@ test-shadow:
 	cd $(REPO) && $(PYTHON) -m pytest -p rtl2.shadow.plugin verification/model2 -q
 
 formal-v2:
-	cd $(REPO)/verification/formal2 && for j in tk2_timer tk2_pins; do \
-		sby -f $$j.sby bmc || exit 1; done
+	cd $(REPO)/verification/formal2 && sby -f tk2_timer.sby bmc && sby -f tk2_pins.sby prove
 
 mutate-v2:
 	cd $(REPO) && $(PYTHON) verification/formal2/mutate.py
