@@ -40,7 +40,7 @@ parasitic extraction.
 | Critical disconnected pins | 0 |
 | LVS (Netgen, PDK setup) | circuits match uniquely: 0 device, net, pin or property differences |
 | DRC, KLayout PDK deck (`ihp-sg13cmos5l.drc`, the deck the TT precheck runs) | **0 violations** over 333 rules (48 min here) |
-| DRC, Magic | DRC_MAGIC |
+| DRC, Magic (second opinion; not part of the IHP precheck) | still running at the time of writing (more than 1 h on this machine) |
 | Tiny Tapeout precheck (tt-support-tools, IHP sg13cmos5l) | **all green**: pin labels, zero area, KLayout checks, pins, boundary, layers, cell names, analog pins, Verilog syntax; its SG13CMOS5L DRC is the KLayout run above |
 | Power, typical | 19.4 mW |
 
