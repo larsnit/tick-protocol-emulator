@@ -1,62 +1,35 @@
-# Tick — top-level build / verification targets
+# Tick v2 — top-level build / verification targets
+# The v1 core (tick_v1_top) was removed from the repository; keep a local copy
+# in ./v1/ (gitignored) if you need it.
 REPO := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
-# checkers: verification/checkers. Never put verification/model on this path for
-# cocotb — same feature basenames as verification/rtl/test_*.py.
-export PYTHONPATH := $(REPO)/sw:$(REPO)/verification:$(REPO)/verification/rtl:$(REPO)/verification/rtl/lib:$(PYTHONPATH)
+export PYTHONPATH := $(REPO)/sw:$(REPO)/verification:$(PYTHONPATH)
 # Prefer project venv when present (CI / local).
 PYTHON ?= $(shell if [ -x "$(REPO)/.venv/bin/python" ]; then echo "$(REPO)/.venv/bin/python"; else echo python3; fi)
 
-# Must match info.yaml project.source_files (order preserved).
-SRC_SV := \
-	$(REPO)/src/host_fifo.sv \
-	$(REPO)/src/tick_imem.sv \
-	$(REPO)/src/tick_cfg.sv \
-	$(REPO)/src/tick_timer.sv \
-	$(REPO)/src/tick_events.sv \
-	$(REPO)/src/tick_queue.sv \
-	$(REPO)/src/tick_issue.sv \
-	$(REPO)/src/tick_core.sv \
-	$(REPO)/src/host_spi.sv \
-	$(REPO)/src/tick_v1_top.sv
-
-.PHONY: help test test-full test-model test-rtl test-gl test-pins formal synth lint clean fuzz-seeds harden-sta sta-report
+.PHONY: help test test-model test-gl test-pins clean
 
 help:
 	@echo "Targets:"
-	@echo "  make test          lint + ISS pytest + cocotb RTL (~30 s)"
-	@echo "  make test-full     test + formal + 1000×500 fuzz on three seeds"
-	@echo "  make lint          Yosys check -assert + verilator -Wall (pre-flatten)"
-	@echo "  make test-model    pytest verification/model"
-	@echo "  make test-rtl      cocotb RTL (verification/rtl; auto-discovers test_*.py)"
+	@echo "  make test          lint-v2 + ISS pytest + harness self-tests + RTL pin tests"
+	@echo "  make test-model    pytest verification/model2 (golden ISS)"
 	@echo "  make test-gl       v2 gate-level tests at the pins (needs PDK_ROOT, netlist)"
+	@echo "                     SDF=<file> CLK_NS=<ns> for a timing-annotated run"
 	@echo "  make test-pins     the same pin-level tests on the v2 RTL"
-	@echo "  make test-perf     gate 5: PERF-02..13 at the pads of the v2 RTL chip"
-	@echo "  make formal        SymbiYosys (tick prove + host_link BMC)"
-	@echo "  make synth         Yosys synth; print cell count"
-	@echo "  make harden-sta    LibreLane IHP flow through post-route STA (skip GDS/LVS)"
-	@echo "  make sta-report    summarize latest harden-sta STA (no harden)"
+	@echo "  make lint-v2       verilator -Wall + yosys (slang) check -assert"
+	@echo "  make test-rtl2     harness self-tests (verification/rtl2)"
+	@echo "  make test-perf     gate 5: PERF-02..13 at the pads of the v2 RTL chip (~15 min)"
+	@echo "  make test-shadow   model2 suite with the RTL SoC as a lockstep shadow"
+	@echo "  make formal-v2     SymbiYosys proofs and covers (verification/formal2)"
+	@echo "  make mutate-v2     formal mutation check"
+	@echo "  make mutate-chip   host-link mutants against the full-chip bench (~10 min)"
+	@echo "  make synth-v2      Yosys synthesis + STA summary"
+	@echo "  make test-v2       everything above except test-gl"
 	@echo "  make clean         remove sim / formal / synth build products"
 
-test: lint test-model test-rtl
-
-test-full: test formal fuzz-seeds
-
-# LibreLane-style pre-flatten check on every info.yaml source file.
-lint:
-	@echo "=== yosys check -assert (before flatten) ==="
-	@yosys -p "read_verilog -sv $(SRC_SV); \
-		hierarchy -check -top tick_v1_top; \
-		proc; check -assert"
-	@echo "=== verilator --lint-only -Wall ==="
-	@verilator --lint-only -Wall -Wno-DECLFILENAME \
-		--top-module tick_v1_top \
-		$(SRC_SV)
+test: lint-v2 test-model test-rtl2 test-pins
 
 test-model:
-	cd $(REPO) && $(PYTHON) -m pytest verification/model verification/model2 -q
-
-test-rtl:
-	cd $(REPO)/verification/rtl && PATH="$(REPO)/.venv/bin:$$PATH" $(MAKE)
+	cd $(REPO) && $(PYTHON) -m pytest verification/model2 -q
 
 # VER-07: the v2 chip at its pins, post-route netlist (copy
 # runs/wokwi/final/pnl/tt_um_larsnitschke_tick.pnl.v to
@@ -69,43 +42,10 @@ test-gl:
 test-pins:
 	cd $(REPO)/verification/gl2 && $(MAKE)
 
-formal:
-	cd $(REPO)/verification/formal && sby -f tick.sby && sby -f host_link.sby
-
-# Three fixed seeds × 1000 programs × 500 cycles (ISS↔RTL lockstep).
-FUZZ_SEEDS ?= 0xb22df2b2 0xc0ffee01 0xdead4a11
-fuzz-seeds:
-	@cd $(REPO)/verification/rtl && PATH="$(REPO)/.venv/bin:$$PATH" && \
-	for seed in $(FUZZ_SEEDS); do \
-	  echo "=== fuzz seed $$seed ==="; \
-	  make COCOTB_TEST_MODULES=test_random_lockstep COCOTB_TESTCASE=iss_rtl_random_lockstep \
-	    TICK_RTL_FUZZ_SEED=$$seed TICK_RTL_FUZZ_N=1000 TICK_RTL_FUZZ_CYC=500 || exit 1; \
-	done
-
-synth:
-	@mkdir -p $(REPO)/synth
-	@yosys -p "read_verilog -sv $(SRC_SV); \
-		hierarchy -top tick_v1_top; proc; opt; \
-		synth -top tick_v1_top; \
-		tee -o $(REPO)/synth/tick_yosys_stat.txt stat" \
-		> $(REPO)/synth/tick_yosys.log 2>&1; \
-	echo "--- cell count ---"; \
-	grep -E 'Number of cells|Chip area|^[[:space:]]+[0-9]+ cells$$' $(REPO)/synth/tick_yosys_stat.txt | head -20
-
-# IHP LibreLane harden through post-route STA only (matches CI gds.yaml PDK/flow).
-# Env: HARDEN_ROOT (default ~/tick-harden), PDK_ROOT, HARDEN_PYTHON.
-# Outputs: runs/wokwi/ (gitignored). Skips GDS/LVS/viewer.
-harden-sta:
-	$(REPO)/scripts/harden-sta.sh
-
-# Read latest runs/wokwi/*-openroad-stapostpnr; optional LABEL=... appends history row.
-sta-report:
-	$(PYTHON) $(REPO)/scripts/sta-report.py $(if $(LABEL),--label "$(LABEL)",)
-
 clean:
-	cd $(REPO)/verification/rtl && $(MAKE) clean || true
-	rm -rf $(REPO)/verification/formal/tick_prove $(REPO)/verification/formal/tick
-	rm -rf $(REPO)/verification/formal/host_link_bmc $(REPO)/verification/formal/host_link_prove
+	cd $(REPO)/verification/gl2 && $(MAKE) clean || true
+	rm -rf $(REPO)/verification/gl2/sim_build $(REPO)/verification/rtl2/shadow/build
+	rm -rf $(REPO)/verification/formal2/*_bmc $(REPO)/verification/formal2/*_cover $(REPO)/verification/formal2/*_prove
 	rm -rf $(REPO)/synth
 	find $(REPO) -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
 	find $(REPO) -type d -name .pytest_cache -exec rm -rf {} + 2>/dev/null || true

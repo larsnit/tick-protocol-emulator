@@ -16,10 +16,7 @@ jobs:
         run: pip install -e .
 
       - name: Run ISS / model tests
-        run: pytest verification/model verification/model2 -q
-
-  # The v1 cocotb job (verification/rtl) is retired with the v1 top: the chip
-  # is v2 since gate 4 (docs/v2/G4-report.md).
+        run: pytest verification/model2 -q
 
   v2-gate1:
     runs-on: ubuntu-24.04

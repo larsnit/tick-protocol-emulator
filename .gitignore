@@ -16,11 +16,6 @@ __pycache__/
 *.egg-info/
 
 # Simulation / cocotb
-verification/rtl/sim_build/
-verification/rtl/results.xml
-verification/rtl/gate_level_netlist.v
-verification/rtl/tb.fst
-verification/rtl/output/
 verification/gl2/sim_build/
 verification/gl2/results.xml
 verification/gl2/gate_level_netlist.v
@@ -30,15 +25,7 @@ test/results.xml
 test/gate_level_netlist.v
 test/__pycache__/
 
-# Formal SymbiYosys workdirs
-**/tick_prove/
-**/host_link_bmc/
-**/host_link_prove/
-verification/formal/tick/
-verification/formal/tick_prove/
-verification/formal/host_link_bmc/
-verification/formal/host_link_prove/
-verification/formal/*.log
+# Formal SymbiYosys databases
 *.sqlite
 
 # Local git worktrees (do not commit)
@@ -63,3 +50,6 @@ verification/formal2/*_bmc/
 verification/formal2/*_cover/
 verification/formal2/*_prove/
 verification/formal2/tk2_*/
+
+# Local-only copy of the retired v1 design (not in git)
+/v1/

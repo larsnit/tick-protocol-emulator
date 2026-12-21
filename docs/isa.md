@@ -550,31 +550,10 @@ and pending events, which is v1 behaviour only. In v2 the shared table above is
 the reference: `CTRL.SOFT_RESET` clears the FIFOs and nothing else (FIFO-04). To
 restart a thread, clear and set its `ENABLE` bit (CORE-12).
 
-#### v1 context block (retired v1 top `tick_v1_top` only)
+#### v1 context block (removed)
 
-| Off | Name | Bits | Meaning |
-|---|---|---|---|
-| `0x00` | PINMAP_LO | `[2:0]` LP0 phys, `[6:4]` LP1 phys | Physical pin 0–7 |
-| `0x01` | PINMAP_HI | `[2:0]` LP2, `[6:4]` LP3 | |
-| `0x02` | PINMODE | per LP `[1:0]`: `00` in, `01` push-pull, `10` open-drain | |
-| `0x03` | PINIDLE | `[3:0]` | Idle level after trap |
-| `0x04` | ENGINE | `[1:0]` DOUT_LP, `[3:2]` DIN_LP, `[5:4]` CLK_LP, `[6]` MSB_FIRST, `[7]` CLK_EN | |
-| `0x05` | CLKCFG | `[0]` CPOL, `[1]` CPHA | Ignored if `CLK_EN=0` |
-| `0x06` | TICK | `[0]` source (`0` timer, `1` pin), `[1]` rise (ignored if `CLK_EN`), `[3:2]` tick_pin LP | See effective tick pin above |
-| `0x07` | MISS | `[1:0]` policy, `[7:2]` trap vector | Policy: `0` flag, `1` trap (uses **this** vector, not EV0), `2` send-default, `3` stretch |
-| `0x08` | DEFAULT | `[7:0]` | Default byte for send-default / `PULL.NB` |
-| `0x09` | PER_L | `[7:0]` | Same register as `MTS PER_L` |
-| `0x0A` | PER_M | `[7:0]` | Same as `MTS PER_M` |
-| `0x0B` | PER_H | `[3:0]` | Same as `MTS PER_H` |
-| `0x0C` | PHASE_L | `[7:0]` | Same as `MTS PHASE_L` |
-| `0x0D` | PHASE_H | `[7:0]` | Same as `MTS PHASE_H` |
-| `0x0E` | BASE | `[5:0]` | Instruction base |
-| `0x0F` | BOUND | `[5:0]` | Program length in words; **0 means 64** (full IMEM) |
-| `0x10` | EV0_CFG | `[3:0]` kind, `[5:4]` pin, `[7:6]` qual | |
-| `0x11` | EV0_TRAP | `[0]` trap en, `[6:1]` vector, `[7]` **LATCHED** (0=PULSE) | Edge modes only; ignored for level/host |
-| `0x12`–`0x17` | EV1–EV3 | same as EV0 | |
-| `0x18` | GLITCH | `[3:0]` | Per-LP enable for 3-sample majority filter (after the 2-flop sync) |
-| `0x19`–`0x1F` | — | — | Reserved |
+The v1 per-context config table (retired top `tick_v1_top`) was removed with the
+v1 sources. The v2 per-lane configuration map is in the tables above.
 
 **Event kind codes:** `0` level-low, `1` level-high, `2` edge-rise, `3` edge-fall,
 `4` qual-fall-while-high, `5` qual-rise-while-high, `6` host-data, `7` host-space.
@@ -588,8 +567,7 @@ Write-1-to-clear via `MTS ERR`.
 
 #### ISS / RTL helper
 
-`tick.cfg` packs/unpacks this map; `Machine.apply_cfg_bytes` / `configure()`
-(dict convenience) keep ISS and RTL on identical bytes.
+`tick.cfg2` packs/unpacks the v2 map so ISS and RTL load identical bytes.
 
 ---
 

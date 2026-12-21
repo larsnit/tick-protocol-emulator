@@ -1,20 +1,20 @@
-"""Tick ISA package: assembler + cycle-accurate ISS."""
+"""Tick v2 package: ISA, assembler, golden model (ISS) and host library."""
 
-from .assembler import Image, assemble, assemble_image
-from .iss import EventKind, HostWord, Machine, MissPolicy, PinMode, TickSource
-from .isa import Op, decode, encode_set
+from .assembler import Image, assemble, assemble_image, link_threads
+from .isa import EventKind, MissPolicy, Op, PinMode, PushTag, TickSource, decode
+from .iss2 import Chip
 
 __all__ = [
+    "Chip",
+    "EventKind",
     "Image",
+    "MissPolicy",
+    "Op",
+    "PinMode",
+    "PushTag",
+    "TickSource",
     "assemble",
     "assemble_image",
-    "Machine",
-    "HostWord",
-    "EventKind",
-    "MissPolicy",
-    "PinMode",
-    "TickSource",
-    "Op",
     "decode",
-    "encode_set",
+    "link_threads",
 ]
