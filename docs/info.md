@@ -1,49 +1,89 @@
 ## How it works
 
-**Tick** is a programmable protocol-emulator ASIC for the Jane Street × Tiny
-Tapeout competition. One program context drives a tick stream (timer with
-fractional `PER`/`PHASE`, or an external edge). Timed operations (`SET.T`,
-`IN.T`, each `XFER` bit, tick-`WAIT`) consume ticks in program order, so pin
-edges stay on the grid while instructions run at full clock.
+**Tick v2** is a programmable protocol emulator: two small processors (threads)
+that make pins do UART, SPI, I2C and similar serial protocols with
+cycle-exact timing, loaded and fed by a host over SPI. Built for the Jane
+Street × Tiny Tapeout competition (IHP sg13cmos5l, 8x4 tiles).
 
-While the timer runs, an empty timed queue raises `MISS` and applies a
-per-context policy (flag, trap, send default, or stretch). A stopped timer may
-idle on an empty host FIFO without corrupting a frame. An engine clock
-(CPOL/CPHA) generates or follows a protocol clock at two ticks per bit.
+- **Two threads, one datapath.** Thread 0 executes in even cycles, thread 1 in
+  odd cycles. Each has a PC, four registers and flags; they share 128 words of
+  instruction memory and 64 bytes of data memory. 16-bit instructions
+  (`SET[.T]`, `IN[.T]`, `XFER`, `WAIT`, `PUSH`, `PULL`, `JMP`, `LDI`, ALU,
+  `LDM`/`STM`, `MFS`/`MTS`): see [isa.md](isa.md).
+- **A lane per thread** does the timing. A timer with a fractional period
+  produces ticks; timed operations (`SET.T`, `IN.T`, each `XFER` bit) wait in a
+  queue and act exactly on their tick, so pin edges stay on the grid while the
+  program runs ahead. A bit engine shifts serial data, optionally with its own
+  protocol clock (CPOL/CPHA) or following an external one (I2C clock
+  stretching). Four event selectors per lane (levels, edges, host data) wake
+  the thread or trap it. If the program falls behind, `MISS` is raised and a
+  per-thread policy applies (flag, trap, send a default byte, stretch).
+- **Pins.** Each thread owns four logical pins, mapped to any of the eight
+  `uio` pads, each input, push-pull or open-drain, with an idle level. Inputs
+  pass a 2-flop synchroniser (optional glitch filter); a pad change reaches the
+  program 2 cycles later, an output change reaches the pad 1 cycle after its
+  tick.
+- **Host link.** SPI mode 0 on `ui[0..2]` / `uo[0]`, SCLK up to f_clk/8. The
+  host writes the program and the per-thread configuration, starts and stops
+  the threads, and exchanges bytes with each thread through two 8-deep FIFOs
+  per thread (host to thread with LAST/CMD flags, thread to host with a 2-bit
+  tag: data, end of frame, error, event).
 
-The ISA is [isa.md](isa.md) (complete draft; freeze pending). The golden model
-is the installable `tick` package (`sw/tick/`). RTL implements one context
-(second context is reserved in the ISA, not built on this chip) with UART
-TX/RX, SPI controller and target, I2C controller and target, WS2812, and a
-command dispatcher — all exercised against the ISS.
+Example programs in `sw/programs/v2`: UART TX and RX, SPI controller, target
+and bus monitor, SPI target with command-dependent replies, I2C controller
+(with arbitration and clock stretching), target (a small EEPROM in data
+memory) and monitor.
 
-## Timing
+### Performance (measured on the RTL at its pins, f_clk = 50 MHz)
 
-Post-route STA on IHP `ihp-sg13cmos5l` with a **20 ns** clock (50 MHz target):
-typical **+3.1 ns** (50 MHz met), fast **+8.9 ns**, slow (1.08 V / 125 °C) worst
-path ≈ **27.1 ns** (≈ **36 MHz**). **50 MHz at nominal conditions; guaranteed
-≈ 36 MHz at the worst-case corner.** Protocol max rates are fractions of `f_clk`
-(e.g. host SPI SCLK ≤ f_clk/8 → 6.25 MHz @ 50 MHz, 4.5 MHz @ 36 MHz). See
-[isa.md](isa.md) and the repo README Timing section.
+| Protocol | Rate |
+|---|---|
+| SPI controller | SCLK f/4 (12.5 MHz) all modes; reads at f/4 with sample delay |
+| SPI target | SCLK f/10, f/8 with 10 ns setup; reply bit 7 on MISO 3 cycles after CS falls |
+| I2C target / controller | 400 kHz without stretching, 1 MHz with stretching |
+| UART | full duplex up to f/16 (3.1 Mbaud) in 8-byte bursts; 2 Mbaud sustained both ways through the host link |
+| Host link | ≈ 600 kB/s pushes, ≈ 300 k entries/s pulls at SCLK f/10 |
+
+### Timing
+
+Post-route signoff STA (IHP sg13cmos5l, 8x4 tiles): at 50 MHz, setup slack
++2.68 ns at the slow corner (1.08 V, 125 °C), +8.98 ns typical, hold met at all
+corners. Fmax at the slow corner ≈ 57.7 MHz; at the board's 60 MHz the typical
+corner has +5.6 ns. DRC (KLayout, PDK deck) and LVS clean, Tiny Tapeout
+precheck green.
 
 ## How to test
 
-From the repo root (after `pip install -e .`):
+Set the project clock to 50 MHz (60 MHz works at room temperature) and reset
+the chip. All pads come up as inputs, both threads stopped.
 
-1. Fast: `make test` (lint + ISS pytest + cocotb RTL)
-2. Full: `make test-full` (+ formal + three-seed ISS↔RTL fuzz)
-3. Gate-level: `make test-gl` (needs `PDK_ROOT` + netlist)
-4. Formal alone: `make formal` (SymbiYosys)
+With the Tiny Tapeout demo board (RP2350, stock MicroPython), from the repo:
 
-## Host link and pins
+```bash
+pip install pyserial mpremote
+mpremote cp sw/host/rp2350/tick_bridge.py :
+cd sw
+python -m tick.tickctl --port /dev/ttyACM0 info
+# UART loopback: jumper uio0 -> uio4
+python -m tick.tickctl --port /dev/ttyACM0 load uart_tx uart_rx -p baud=115200 \
+    --send '0:hello\n' --recv 1 --wait 0.2
+```
 
-Host link is SPI mode 0 on `ui[0]=SCLK`, `ui[1]=MOSI`, `ui[2]=CS_n`;
-`uo[0]=MISO`, `uo[1]=IRQ`, `uo[2]=RUN` (plus ERR/MISS/TICK status). All eight
-`uio` pins are protocol-only (logical pins via config). Load programs and
-config through SPI (`CTRL.RUN` starts execution). See [isa.md](isa.md) Host
-link.
+`info` reads STATUS and the ID register (0x39). The UART example sends
+"hello" on `uio0` (thread 0) and receives it on `uio4` (thread 1). See
+`sw/host/README.md` for the SPI and I2C examples and the Python API
+(`tick.host2`). Without hardware, `tickctl --sim` runs the same commands on the
+golden model.
+
+Simulation: `make test-v2` in the repo (lint, RTL tests against the golden
+model, formal proofs, pad-level performance tests); `make test-gl` runs the
+pin-level tests on the gate-level netlist.
 
 ## External hardware
 
-Host MCU (e.g. RP2040 on the Tiny Tapeout demo board) as SPI controller, and a
-UART/SPI/I2C/WS2812 peer on the `uio` pins.
+A host that speaks SPI mode 0 on `ui[0]` SCLK, `ui[1]` MOSI, `ui[2]` CS_n and
+`uo[0]` MISO: the RP2350 on the demo board (bit-banged, `tick_bridge.py`) or
+any microcontroller. The protocol peers (UART adapter, SPI or I2C devices,
+another controller) go on the `uio` pads; I2C needs external pull-ups.
+`uo[1..7]` show IRQ, RUN, ERR and each thread's MISS and TICK for a scope or
+LEDs.

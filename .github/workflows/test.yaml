@@ -18,50 +18,8 @@ jobs:
       - name: Run ISS / model tests
         run: pytest verification/model verification/model2 -q
 
-  rtl:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v6
-        with:
-          submodules: recursive
-
-      - name: Install iverilog
-        shell: bash
-        run: sudo apt-get update && sudo apt-get install -y iverilog
-
-      - name: Setup python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.11'
-
-      - name: Install Python packages
-        shell: bash
-        run: pip install -e . && pip install -r test/requirements.txt
-
-      - name: Run cocotb RTL tests
-        run: |
-          cd verification/rtl
-          make clean
-          make
-          # make will return success even if the test fails, so check for failure in the results.xml
-          ! grep failure results.xml
-
-      - name: Test Summary
-        uses: test-summary/action@v2.4
-        with:
-          paths: "verification/rtl/results.xml"
-        if: always()
-
-      - name: upload waveform and test results
-        if: success() || failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: test-results
-          path: |
-            verification/rtl/tb.fst
-            verification/rtl/results.xml
-            verification/rtl/output/*
+  # The v1 cocotb job (verification/rtl) is retired with the v1 top: the chip
+  # is v2 since gate 4 (docs/v2/G4-report.md).
 
   v2-gate1:
     runs-on: ubuntu-24.04
@@ -102,5 +60,14 @@ jobs:
       - name: Mutation (VER-03 lane mutants and the gate-2 core mutants are killed)
         run: make mutate-v2
 
-      - name: Shadow lockstep over the model tests (SoC: cluster, configuration, FIFOs)
+      - name: "Shadow lockstep over the model tests (SoC: cluster, configuration, FIFOs)"
         run: make test-shadow
+
+      - name: Pin-level tests on the RTL (the GL test's cocotb tests)
+        run: make test-pins
+
+      - name: Gate 5, PERF-02..13 at the pads of the full chip
+        run: make test-perf
+
+      - name: Host library against the full-chip RTL and the model
+        run: python -m pytest verification/hostlib -q

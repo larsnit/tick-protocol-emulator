@@ -19,7 +19,7 @@ RTL_V := $(THIS_DIR)sim_build/rtl_elab.v
 VERILOG_SOURCES += $(RTL_V)
 $(RTL_V): $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
 	mkdir -p $(dir $@)
-	yosys -q -p "read_slang $^ --top tt_um_larsnitschke_tick; proc; bwmuxmap; opt_clean; write_verilog -noattr $@"
+	yosys -m slang -q -p "read_slang $^ --top tt_um_larsnitschke_tick; proc; bwmuxmap; opt_clean; write_verilog -noattr $@"
 $(SIM_BUILD)/sim.vvp: $(RTL_V)
 
 else

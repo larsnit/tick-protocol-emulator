@@ -72,10 +72,10 @@ h.probe()
 
 ## Rules the library follows (and you should too, if you drive the link yourself)
 
-- **RUN before ENABLE.** A thread enabled while RUN = 0 does not drive its
-  pins' idle levels when RUN later rises; its push-pull pins stay undriven
-  until the program first sets them (seen on the RTL and the ISS alike).
-  `TickHost.start()` and `load()` write RUN first.
+- **Order of RUN and ENABLE.** Either order works since gate 4: a thread
+  enabled while RUN = 0 drives its pins' idle levels once RUN rises (PIN-07
+  fix, SYS-09; the gate 4 setup-order test checks all 120 orders).
+  `TickHost.start()` and `load()` still write RUN first.
 - **Preload data a program needs at once** (an SPI target's first reply):
   `load(..., preload={t: bytes})` pushes it while the threads are still off.
 - **IMEM/DMEM only while both threads are disabled** (else LINKERR.IMEM_REJECTED
