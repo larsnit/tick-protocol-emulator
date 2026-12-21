@@ -32,7 +32,7 @@ test-model:
 	cd $(REPO) && $(PYTHON) -m pytest verification/model2 -q
 
 # VER-07: the v2 chip at its pins, post-route netlist (copy
-# runs/wokwi/final/pnl/tt_um_larsnitschke_tick.pnl.v to
+# runs/<tag>/final/nl/tt_um_larsnitschke_tick.nl.v (no power pins) to
 # verification/gl2/gate_level_netlist.v first, as the GDS action does).
 test-gl:
 	@test -n "$(PDK_ROOT)" || (echo "PDK_ROOT not set"; exit 1)

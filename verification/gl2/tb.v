@@ -3,7 +3,8 @@
 
 /* Testbench for the v2 chip at its Tiny Tapeout pins. test_gl.py drives the
    SPI host link on ui_in[2:0] and the pads on uio_in, and reads uo_out and
-   uio_out. With GL_TEST it runs the post-route netlist. */
+   uio_out. With GL_TEST it runs the post-route netlist without power pins
+   (the Tiny Tapeout submission netlist has none). */
 module tb ();
 
 `ifndef SDF_FILE
@@ -25,16 +26,7 @@ module tb ();
   wire [7:0] uo_out;
   wire [7:0] uio_out;
   wire [7:0] uio_oe;
-`ifdef GL_TEST
-  wire VPWR = 1'b1;
-  wire VGND = 1'b0;
-`endif
-
   tt_um_larsnitschke_tick user_project (
-`ifdef GL_TEST
-      .VPWR   (VPWR),
-      .VGND   (VGND),
-`endif
       .ui_in  (ui_in),
       .uo_out (uo_out),
       .uio_in (uio_in),
