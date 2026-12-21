@@ -83,9 +83,23 @@ The cycle numbers above hold for the hardened chip because:
 * the routed netlist ran the pin-level UART, IMEM/DMEM and STATUS tests in
   gate 4 (VER-07, `make test-gl`), 3/3 pass.
 
-An SDF-annotated gate-level run of a PERF subset is not done (Icarus 12 does
-not drive the cells' timing-check signals, see the gate 4 report); it would
-be the next step if wanted.
+* the same pin-level tests also ran on the routed netlist **with the signoff
+  delays** (SDF from gate 4's STA, `make -C verification/gl2 GATES=yes
+  SDF=<file> CLK_NS=<period>`): status/ID/reset, CFG/IMEM/DMEM round trip
+  over SPI at f/8, and UART TX and RX programs.
+
+| Corner (SDF) | Clock | Checks | Result |
+|---|---|---|---|
+| slow 1.08 V 125 °C | 50 MHz (20 ns) | setup at the PERF-01 corner | 3/3 pass |
+| typical 1.20 V 25 °C | 60 MHz (16.666 ns) | the board clock | 3/3 pass |
+| fast 1.32 V -40 °C | 50 MHz | hold (shortest delays, real clock tree) | 3/3 pass |
+| slow, as a control | 166 MHz (6 ns) | the delays are really applied | fails, as it must |
+
+Icarus 12 applies the SDF cell delays (IOPATH, computed by STA from the
+real loads and slews) but not the INTERCONNECT wire delays; those are at most
+0.19 ns at the slow corner (mean 0.003 ns), well inside the 2.68 ns of slack.
+The cells' `$setuphold` checks are not evaluated (Icarus does not support
+them), so a violation would show as wrong data, which the tests check.
 
 ## Requirements 0.2.9
 

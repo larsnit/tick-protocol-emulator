@@ -6,11 +6,16 @@
    uio_out. With GL_TEST it runs the post-route netlist. */
 module tb ();
 
+`ifndef SDF_FILE
   initial begin
     $dumpfile("tb.fst");
     $dumpvars(0, tb);
     #1;
   end
+`else
+  // timing-annotated gate-level run (Makefile SDF=...); no waveform dump
+  initial $sdf_annotate(`SDF_FILE, user_project);
+`endif
 
   reg clk;
   reg rst_n;

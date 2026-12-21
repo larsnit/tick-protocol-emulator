@@ -45,6 +45,14 @@ VERILOG_SOURCES += $(PDK_ROOT)/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/verilo
 # this gets copied in by the GDS action workflow
 VERILOG_SOURCES += $(THIS_DIR)gate_level_netlist.v
 
+# Timing-annotated run: SDF=<file> (an SDF from signoff STA, e.g.
+# runs/<tag>/*-openroad-stapostpnr/nom_slow_1p08V_125C/*.sdf). The cell
+# models' specify paths take the SDF delays; CLK_NS sets the clock period.
+ifneq ($(SDF),)
+COMPILE_ARGS += -gspecify -DSDF_FILE=\"$(abspath $(SDF))\"
+SIM_BUILD = sim_build/gl_sdf
+endif
+
 endif
 
 COMPILE_ARGS += -I$(SRC_DIR)

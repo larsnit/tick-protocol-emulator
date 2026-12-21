@@ -20,6 +20,7 @@ from progs import F_CLK, build
 from tick.cfg2 import THREAD0_BASE, THREAD1_BASE
 
 ID_V2 = 0x39
+CLK_NS = float(os.environ.get("CLK_NS", "20"))  # 50 MHz; the SDF runs also use 16.666 (60 MHz; the period must be an even number of ps)
 SCLK_DIV = 8                    # clocks per SCLK period: the fastest HL-01 allows (f_clk/8)
 GL = os.environ.get("GATES") == "yes"
 BAUD_PER = 32                   # clocks per UART bit in the program test
@@ -102,7 +103,7 @@ class Host:
 
 
 async def start(dut, div: int = 8) -> Host:
-    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    cocotb.start_soon(Clock(dut.clk, CLK_NS, unit="ns").start())
     dut.ena.value = 1
     dut.ui_in.value = 0b100
     dut.uio_in.value = 0xFF
