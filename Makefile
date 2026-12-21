@@ -30,6 +30,7 @@ help:
 	@echo "  make test-rtl      cocotb RTL (verification/rtl; auto-discovers test_*.py)"
 	@echo "  make test-gl       v2 gate-level tests at the pins (needs PDK_ROOT, netlist)"
 	@echo "  make test-pins     the same pin-level tests on the v2 RTL"
+	@echo "  make test-perf     gate 5: PERF-02..13 at the pads of the v2 RTL chip"
 	@echo "  make formal        SymbiYosys (tick prove + host_link BMC)"
 	@echo "  make synth         Yosys synth; print cell count"
 	@echo "  make harden-sta    LibreLane IHP flow through post-route STA (skip GDS/LVS)"
@@ -119,7 +120,7 @@ V2_SRC  := $(V2_PKG) $(filter-out $(V2_PKG),$(sort $(wildcard $(REPO)/src/v2/*.s
 V2_TOPS := $(basename $(notdir $(filter-out $(V2_PKG),$(V2_SRC))))
 V2_LINT := -Wall -Wno-DECLFILENAME -Wno-IMPORTSTAR -Wno-UNUSEDPARAM
 
-.PHONY: lint-v2 test-rtl2 test-shadow formal-v2 mutate-v2 mutate-chip synth-v2 test-v2
+.PHONY: lint-v2 test-rtl2 test-perf test-shadow formal-v2 mutate-v2 mutate-chip synth-v2 test-v2
 
 lint-v2:
 	@for t in $(V2_TOPS); do echo "=== verilator lint $$t"; \
@@ -130,6 +131,10 @@ lint-v2:
 # Harness self-tests (VER-04).
 test-rtl2:
 	cd $(REPO) && $(PYTHON) -m pytest verification/rtl2 -q
+
+# Gate 5: PERF-02..13 at the pads of the full RTL chip, host bytes over SPI
+test-perf:
+	cd $(REPO) && $(PYTHON) -m pytest verification/perf2 -q
 
 # Every gate-0 model test with the RTL SoC (cluster, configuration storage, FIFOs)
 # as a shadow (summary at the end). g3 compares everything g2 does, and more.
@@ -154,4 +159,4 @@ mutate-chip:
 synth-v2:
 	cd $(REPO) && $(PYTHON) scripts/v2/synth_sta.py
 
-test-v2: lint-v2 test-rtl2 test-shadow formal-v2 mutate-v2 mutate-chip synth-v2
+test-v2: lint-v2 test-rtl2 test-perf test-shadow formal-v2 mutate-v2 mutate-chip synth-v2
