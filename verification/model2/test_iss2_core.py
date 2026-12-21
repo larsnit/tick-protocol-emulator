@@ -861,6 +861,28 @@ def test_FIFO04_soft_reset_clears():
         assert chip.fifos.h2t[t].empty_r and chip.fifos.t2h[t].empty_r
 
 
+
+def test_FIFO04_soft_reset_keeps_thread_and_CORE12_clears_sticky():
+    """0.2.9 (G4-Q1, G4-Q3): SOFT_RESET leaves the thread alone (PC, sticky
+    errors); a disable/enable edge restarts it and clears its sticky bits."""
+    img = Image(words=[0xD000, encode_jmp(JmpCond.AL, 1)], symbols={"t0_start": 0})
+    chip = Chip(img, make_cfg(start0=0))
+    boot(chip, enable=(True, False), settle=3)
+    for _ in range(6):
+        chip.step(ones())
+    assert chip.core.threads[0].ill and chip.core.threads[0].pc == 1
+    chip.soft_reset()
+    for _ in range(2):
+        chip.step(ones())
+    assert chip.core.threads[0].ill                      # FIFO-04: nothing else
+    assert chip.core.threads[0].pc == 1 and chip.enable[0]
+    chip.enable = [False, False]
+    chip.step(ones())
+    chip.enable = [True, False]
+    chip.step(ones())
+    assert not chip.core.threads[0].ill                  # CORE-12 (0.2.9)
+    assert chip.core.threads[0].pc == 0
+
 def test_CON07_fifo_status_visible_next_slot():
     src = """
     start: PULL r0

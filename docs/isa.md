@@ -543,19 +543,14 @@ In engine-clock target mode the `TICK.tick_pin` field is simply ignored — it i
 not rewritten and a mismatch does **not** set `ERR.CFG`. The same rule applies
 whether `CLK_EN` was set via the config map or `MTS ECFG`.
 
-#### Shared (`0x00`–`0x0F`)
+#### v1 shared registers (removed)
 
-| Addr | Name | Access | Bits / meaning |
-|---|---|---|---|
-| `0x00` | ENABLE | R/W | `[1:0]` context enables |
-| `0x01` | CTRL | R/W | bit 0 RUN; bit 1 SOFT_RESET (self-clearing: clears queues, FIFOs, PC, flags, pending events; keeps IMEM and configuration); bit 2 IRQ_EN_RX; bit 3 IRQ_EN_ERR |
-| `0x02` | TX_FREE | R | free entries in host → program FIFO (0–8) |
-| `0x03` | RX_COUNT | R | entries in program → host FIFO (0–8) |
-| `0x04` | LINKERR | R/W1C | bit 0 BADCMD, bit 1 OVERFLOW, bit 2 IMEM_REJECTED, bit 3 ABORTED |
-| `0x05` | ID | R | version / build ID |
-| `0x06`–`0x0F` | — | — | Reserved |
+The v1 shared table used to stand here. It said SOFT_RESET also clears PC, flags
+and pending events, which is v1 behaviour only. In v2 the shared table above is
+the reference: `CTRL.SOFT_RESET` clears the FIFOs and nothing else (FIFO-04). To
+restart a thread, clear and set its `ENABLE` bit (CORE-12).
 
-#### Context block (ctx0 = `0x10`+off, ctx1 = `0x30`+off)
+#### v1 context block (retired v1 top `tick_v1_top` only)
 
 | Off | Name | Bits | Meaning |
 |---|---|---|---|
