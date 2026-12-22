@@ -961,8 +961,10 @@ library and after the second context is added.
 - **No Manchester mode.** 10BASE-T and similar line codes are not supported.
 - **Clock.** 50 MHz at nominal conditions; about 36 MHz guaranteed at the
   worst-case corner (1.08 V, 125 °C). All protocol rates scale with `f_clk`.
-- **Not verified:** JTAG and PS/2 programs. The result latch and the four
-  logical pins per context are sufficient for UART, SPI, I2C and WS2812.
+- **JTAG and PS/2** run as programs on the unchanged chip (`sw/programs/v2`,
+  tested on the ISS and at the pads of the RTL): PS/2 host and device; JTAG
+  controller with TCK up to f/4; JTAG target (TAP in software, no TRST) with TCK
+  up to f/64. A thread has four pins, so TRST / SRST need the other thread.
 
 ### Resolved
 
