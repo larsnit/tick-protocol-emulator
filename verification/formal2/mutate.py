@@ -70,7 +70,7 @@ MUTANTS += [
     Mutant("core: trap does not squash the X of thread 0", "tk2_core.sv",
            "        if (!slot) squash = 1'b1;\n", "", C),
     Mutant("core: fetch uses the slot thread's own next PC", "tk2_core.sv",
-           "assign imem_raddr = q_par ? n0.pc : n1.pc;", "assign imem_raddr = q_par ? n1.pc : n0.pc;", C),
+           "assign imem_raddr = q_par ? fpc0 : fpc1;", "assign imem_raddr = q_par ? fpc1 : fpc0;", C),
     Mutant("core: a disabled thread executes", "tk2_core.sv",
            "if (!squash && q_en[slot]) begin", "if (!squash) begin", C),
     Mutant("core: lane wake missed in the slot", "tk2_core.sv",
