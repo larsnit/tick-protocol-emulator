@@ -143,7 +143,7 @@ passes at the slow corner at 50 MHz, typical at 60 MHz and fast (hold) at
 | Formal | `make formal-v2` | SymbiYosys proofs and covers for timer, pins, lane, core, host link, SoC, FIFOs |
 | Mutants | `make mutate-v2`, `make mutate-chip` | RTL bugs the proofs and the chip bench must catch |
 | Pad-level performance | `make test-perf` | gate 5 PERF requirements on the full chip |
-| Pins | `make test-pins` / `make test-gl` | the same pin tests on the RTL and the post-route netlist |
+| Pins | `make test-pins` / `make test-gl` | the same pin tests on the RTL and the post-route netlist: host link, UART TX/RX, SPI controller (modes 0 and 3), I2C controller and target on one open-drain bus with clock stretching |
 
 ## Repo map
 
