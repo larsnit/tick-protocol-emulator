@@ -103,7 +103,7 @@ class PadChip:
         self._enable = [False, False]
         self._ctrl = 0
         self.epoch: Optional[int] = None
-        self._tx: list[deque] = [deque(), deque()]     # (byte, last) not yet sent
+        self._tx: list[deque] = [deque(), deque()]     # (byte, last, cmd) not yet sent
         self._rx: list[deque] = [deque(), deque()]     # (tag, data) received
         self._gen = None
         self._status = 0
@@ -134,8 +134,7 @@ class PadChip:
         self.b.cycle()
 
     def host_push(self, t: int, byte: int, last: bool = False, cmd: bool = False) -> bool:
-        assert not cmd, "CMD pushes are not used by the gate 5 benches"
-        self._tx[t].append((byte & 0xFF, bool(last)))
+        self._tx[t].append((byte & 0xFF, bool(last), bool(cmd)))
         return True
 
     def host_pull(self, t: int) -> Optional[tuple[int, int]]:
@@ -225,19 +224,20 @@ class PadChip:
 
     def _push_txn(self, t: int):
         free = 8 - len(self.iss.fifos.h2t[t].entries)
-        grp: list[tuple[int, bool]] = []
-        while self._tx[t] and len(grp) < free:
+        grp: list[tuple[int, bool, bool]] = []
+        while self._tx[t] and len(grp) < free and (not grp or self._tx[t][0][2] == grp[0][2]):
             grp.append(self._tx[t].popleft())
             if grp[-1][1]:
                 break
-        last = grp[-1][1]
+        last, cmd = grp[-1][1], grp[0][2]     # CMD applies to a whole transaction
         c0 = self.cycle
         self._busy = True
-        rx = yield from self._xfer([0x10 | (t << 2) | int(last)] + [d for d, _ in grp])
+        rx = yield from self._xfer([0x10 | (t << 2) | (int(cmd) << 1) | int(last)]
+                                   + [e[0] for e in grp])
         self._busy = False
         self._check(rx[0] == self.b.txn.status_iss, "STATUS")
         got = [op[1:] for op in self.b.txn.ops if op[0] == "push"]
-        want = [(t, d, int(last and i == len(grp) - 1), 0) for i, (d, _) in enumerate(grp)]
+        want = [(t, d, int(last and i == len(grp) - 1), int(cmd)) for i, (d, *_) in enumerate(grp)]
         self._check(got == want, f"PUSH ops {got} != {want}")
         self._status = rx[0]
         self.link_log.append((c0, self.cycle, "push", t, len(grp)))
